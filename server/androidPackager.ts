@@ -30,7 +30,7 @@ export async function generateAndroidCapacitorZip(
 
   const pkgJson = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
   const androidPackageJson = {
-    name: 'apex-gp-lan-motogp-android',
+    name: 'stick-gp-lan-motogp-android',
     version: '1.0.0',
     private: true,
     type: 'module',
@@ -73,8 +73,8 @@ export async function generateAndroidCapacitorZip(
   const capacitorConfig = `import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.apexgp.lanmotogp',
-  appName: 'APEX GP LAN MotoGP',
+  appId: 'com.stickgp.lanmotogp',
+  appName: 'STICK GP LAN MotoGP',
   webDir: 'dist',
   server: {
     androidScheme: 'http',
@@ -93,8 +93,8 @@ export default config;
     'android/app/src/main/assets/capacitor.config.json',
     JSON.stringify(
       {
-        appId: 'com.apexgp.lanmotogp',
-        appName: 'APEX GP LAN MotoGP',
+        appId: 'com.stickgp.lanmotogp',
+        appName: 'STICK GP LAN MotoGP',
         webDir: 'dist',
         server: {
           androidScheme: 'http',
@@ -156,11 +156,11 @@ android.enableJetifier=true
     `apply plugin: 'com.android.application'
 
 android {
-    namespace "com.apexgp.lanmotogp"
+    namespace "com.stickgp.lanmotogp"
     compileSdk 34
 
     defaultConfig {
-        applicationId "com.apexgp.lanmotogp"
+        applicationId "com.stickgp.lanmotogp"
         minSdk 24
         targetSdk 34
         versionCode 1
@@ -225,8 +225,8 @@ dependencies {
   // via WebViewAssetLoader so ES modules, WebGL2, and ws:// LAN WebSockets work out of the box
   // even without running npx cap sync!
   zip.file(
-    'android/app/src/main/java/com/apexgp/lanmotogp/MainActivity.java',
-    `package com.apexgp.lanmotogp;
+    'android/app/src/main/java/com/stickgp/lanmotogp/MainActivity.java',
+    `package com.stickgp.lanmotogp;
 
 import android.annotation.SuppressLint;
 import android.net.Uri;
@@ -314,7 +314,7 @@ public class MainActivity extends AppCompatActivity {
     'android/app/src/main/res/values/strings.xml',
     `<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">APEX GP LAN MotoGP</string>
+    <string name="app_name">STICK GP LAN MotoGP</string>
 </resources>
 `,
   );
@@ -386,14 +386,14 @@ jobs:
       - name: Upload Downloadable APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: apex-gp-lan-motogp-apk
+          name: stick-gp-lan-motogp-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
 `,
   );
 
   zip.file(
     'BUILD_APK.md',
-    `# APEX GP // LAN MotoGP — Android APK Build Guide
+    `# STICK GP // LAN MotoGP — Android APK Build Guide
 
 This bundle contains a complete, landscape-locked, WebGL2 + LAN WebSocket Android project.
 
@@ -412,7 +412,7 @@ cd android && gradle assembleDebug
 \`\`\`
 
 ## Option C: Cloud APK Build (No Local Android Studio Needed)
-Push this folder to a GitHub repo — \`.github/workflows/build-apk.yml\` automatically builds and attaches \`apex-gp-lan-motogp-apk\` (\`app-debug.apk\`) for download under **Actions**.
+Push this folder to a GitHub repo — \`.github/workflows/build-apk.yml\` automatically builds and attaches \`stick-gp-lan-motogp-apk\` (\`app-debug.apk\`) for download under **Actions**.
 
 ## Playing LAN Multiplayer on Android
 1. Start the game server on your PC on the same Wi-Fi network: \`npm install && npm run dev\`

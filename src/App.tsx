@@ -10,6 +10,7 @@ import {
   type CareerFinishOutcome,
 } from './components/RaceModals';
 import { SettingsModal } from './components/SettingsModal';
+import { StartingGridOverlay } from './components/StartingGridOverlay';
 import { TitleScreen } from './components/TitleScreen';
 import { TouchControls } from './components/TouchControls';
 import {
@@ -17,19 +18,35 @@ import {
   buildQualifyingClassification,
   DEFAULT_RACE_RIDER_COUNT,
   getActiveCareerRound,
+  getCareerSelectedLivery,
   loadCareerProgress,
   resetCareerProgress,
   saveCareerProgress,
+  selectCareerRider,
   type CareerProgress,
 } from './game/career';
 import {
+  clampAudioVolume,
+  DEFAULT_BGM_VOLUME,
+  DEFAULT_SFX_VOLUME,
+} from './game/audio';
+import {
   buildPostRaceCommentary,
   buildPreRaceCommentary,
+  estimateCommentaryDurationMs,
   speakCommentaryText,
   stopCommentarySpeech,
 } from './game/commentary';
+import { getStartingGridTotalDurationMs } from './game/startingGrid';
 import { MotoGPScene, type RaceStartConfig } from './game/MotoGPScene';
-import { clampSteeringSensitivity, DEFAULT_STEERING_SENSITIVITY } from './game/physics';
+import {
+  clampChaseCamHeight,
+  clampChaseCamZoom,
+  clampSteeringSensitivity,
+  DEFAULT_CHASE_CAM_HEIGHT,
+  DEFAULT_CHASE_CAM_ZOOM,
+  DEFAULT_STEERING_SENSITIVITY,
+} from './game/physics';
 import { CIRCUIT_SPECS } from './game/trackMath';
 import {
   getClassLiveries,
@@ -53,6 +70,7 @@ import { getDefaultWsUrl, LanMultiplayerClient, type OpenRoomSummary } from './n
 const INITIAL_HUD: HudSnapshot = {
   sessionType: 'race',
   preRaceActive: false,
+  preRaceElapsedMs: 0,
   circuitName: 'Lusail International Circuit',
   localLiveryId: MOTOGP_RIDERS[0].id,
   speedKmh: 0,
@@ -78,6 +96,7 @@ const INITIAL_HUD: HudSnapshot = {
   onRainPatch: false,
   rainPatches: [],
   leaderboard: [],
+  startingGrid: [],
   minimapRiders: [],
 };
 
@@ -91,6 +110,7 @@ export default function App() {
   const [quickClass, setQuickClass] = useState<BikeClassId>('motogp');
   const [quickLaps, setQuickLaps] = useState<number>(3);
   const [quickRiderCount, setQuickRiderCount] = useState<number>(DEFAULT_RACE_RIDER_COUNT);
+  const [careerCircuitId, setCareerCircuitId] = useState<CircuitId>(() => getActiveCareerRound(careerProgress).circuitId);
   const [selectedCircuit, setSelectedCircuit] = useState<CircuitId>('lusail');
   const [activeCircuitId, setActiveCircuitId] = useState<CircuitId>('lusail');
   const [activeBikeClass, setActiveBikeClass] = useState<BikeClassId>('motogp');
@@ -103,6 +123,46 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [muted, setMuted] = useState(false);
   const [bgmEnabled, setBgmEnabled] = useState(true);
+  const [sfxVolume, setSfxVolume] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_SFX_VOLUME;
+    try {
+      const saved = window.localStorage.getItem('apexgp_sfx_vol_v1');
+      if (saved !== null) return clampAudioVolume(Number(saved));
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_SFX_VOLUME;
+  });
+  const [bgmVolume, setBgmVolume] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_BGM_VOLUME;
+    try {
+      const saved = window.localStorage.getItem('apexgp_bgm_vol_v1');
+      if (saved !== null) return clampAudioVolume(Number(saved));
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_BGM_VOLUME;
+  });
+  const [chaseCamHeight, setChaseCamHeight] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CHASE_CAM_HEIGHT;
+    try {
+      const saved = window.localStorage.getItem('apexgp_cam_height_v1');
+      if (saved !== null) return clampChaseCamHeight(Number(saved));
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_CHASE_CAM_HEIGHT;
+  });
+  const [chaseCamZoom, setChaseCamZoom] = useState<number>(() => {
+    if (typeof window === 'undefined') return DEFAULT_CHASE_CAM_ZOOM;
+    try {
+      const saved = window.localStorage.getItem('apexgp_cam_zoom_v1');
+      if (saved !== null) return clampChaseCamZoom(Number(saved));
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_CHASE_CAM_ZOOM;
+  });
   const [steeringSensitivity, setSteeringSensitivity] = useState<number>(() => {
     if (typeof window === 'undefined') return DEFAULT_STEERING_SENSITIVITY;
     try {
@@ -148,7 +208,7 @@ export default function App() {
   mutedRef.current = muted;
 
   const selectedLivery = liveryByClass[quickClass];
-  const careerLivery = liveryByClass[careerProgress.activeClass];
+  const careerLivery = getCareerSelectedLivery(careerProgress);
 
   const selectLiveryForClass = useCallback((bikeClass: BikeClassId, livery: TeamLivery) => {
     setLiveryByClass((prev) => ({ ...prev, [bikeClass]: livery }));
@@ -163,14 +223,20 @@ export default function App() {
     }
   }, [gameState]);
 
+  // Sync default career circuit whenever active career round/class changes
+  useEffect(() => {
+    setCareerCircuitId(getActiveCareerRound(careerProgress).circuitId);
+  }, [careerProgress.currentRoundIndex, careerProgress.activeClass]);
+
   // Keep 3D Title showcase bike & circuit synced with selected livery, class & circuit
   useEffect(() => {
     if (gameState !== 'title') return;
     const showcaseClass = careerOpen ? careerProgress.activeClass : quickClass;
-    const showcaseLivery = liveryByClass[showcaseClass];
-    sceneRef.current?.updateShowcaseBike(showcaseLivery, showcaseClass, selectedCircuit);
-    sceneRef.current?.applySkyMood(CIRCUIT_SPECS[selectedCircuit].skyMood);
-  }, [gameState, quickClass, careerOpen, careerProgress.activeClass, liveryByClass, selectedCircuit]);
+    const showcaseCircuit = careerOpen ? careerCircuitId : selectedCircuit;
+    const showcaseLivery = careerOpen ? careerLivery : liveryByClass[showcaseClass];
+    sceneRef.current?.updateShowcaseBike(showcaseLivery, showcaseClass, showcaseCircuit);
+    sceneRef.current?.applySkyMood(CIRCUIT_SPECS[showcaseCircuit].skyMood);
+  }, [gameState, quickClass, careerOpen, careerProgress.activeClass, careerLivery, liveryByClass, selectedCircuit, careerCircuitId]);
 
   const launchSinglePlayerRace = useCallback(
     (opts: {
@@ -184,10 +250,11 @@ export default function App() {
       riderCount?: number;
       playerGridPos?: number;
       orderedAiLiveryIds?: string[];
+      playerLiveryOverride?: TeamLivery;
     }) => {
       const sessionType: SessionType = opts.sessionType ?? 'race';
       const classRoster = getClassLiveries(opts.bikeClass);
-      const playerLivery = liveryByClass[opts.bikeClass] ?? classRoster[0];
+      const playerLivery = opts.playerLiveryOverride ?? liveryByClass[opts.bikeClass] ?? classRoster[0];
       const riderCount = Math.max(2, Math.min(classRoster.length, opts.riderCount ?? DEFAULT_RACE_RIDER_COUNT));
       const localDisplayName = playerLivery.riderName || riderName || 'You';
       const playerParticipant = {
@@ -281,37 +348,61 @@ export default function App() {
   );
 
   const startCareerQualifying = useCallback(() => {
-    const round = getActiveCareerRound(careerProgress);
+    const lockedProg =
+      careerProgress.lockedRiderId === null
+        ? selectCareerRider(careerProgress, getCareerSelectedLivery(careerProgress).id)
+        : careerProgress;
+    if (lockedProg !== careerProgress) {
+      saveCareerProgress(lockedProg);
+      setCareerProgress(lockedProg);
+    }
+    const chosenLiv = getCareerSelectedLivery(lockedProg);
+    const round = getActiveCareerRound(lockedProg);
+    const chosenCircuit = careerCircuitId ?? round.circuitId;
+    const circuitSpec = CIRCUIT_SPECS[chosenCircuit] ?? CIRCUIT_SPECS[round.circuitId];
     launchSinglePlayerRace({
       mode: 'career',
       sessionType: 'qualifying',
-      bikeClass: careerProgress.activeClass,
-      circuitId: round.circuitId,
+      bikeClass: lockedProg.activeClass,
+      circuitId: chosenCircuit,
       totalLaps: 1,
       aiDifficulty: round.aiDifficulty,
-      skyMood: round.skyMood,
+      skyMood: circuitSpec.skyMood,
       riderCount: DEFAULT_RACE_RIDER_COUNT,
+      playerLiveryOverride: chosenLiv,
     });
-  }, [careerProgress, launchSinglePlayerRace]);
+  }, [careerProgress, careerCircuitId, launchSinglePlayerRace]);
 
   const startCareerRace = useCallback(
     (progressOverride?: CareerProgress) => {
-      const prog = progressOverride ?? careerProgress;
+      const baseProg = progressOverride ?? careerProgress;
+      const prog =
+        baseProg.lockedRiderId === null
+          ? selectCareerRider(baseProg, getCareerSelectedLivery(baseProg).id)
+          : baseProg;
+      if (prog !== baseProg && !progressOverride) {
+        saveCareerProgress(prog);
+        setCareerProgress(prog);
+      }
+      const chosenLiv = getCareerSelectedLivery(prog);
       const round = getActiveCareerRound(prog);
+      const chosenCircuit = careerCircuitId ?? round.circuitId;
+      const circuitSpec = CIRCUIT_SPECS[chosenCircuit] ?? CIRCUIT_SPECS[round.circuitId];
       launchSinglePlayerRace({
         mode: 'career',
         sessionType: 'race',
         bikeClass: prog.activeClass,
-        circuitId: round.circuitId,
+        circuitId: chosenCircuit,
         totalLaps: round.laps,
         aiDifficulty: round.aiDifficulty,
-        skyMood: round.skyMood,
+        skyMood: circuitSpec.skyMood,
         riderCount: DEFAULT_RACE_RIDER_COUNT,
         playerGridPos: prog.qualifyingGridPos ?? DEFAULT_RACE_RIDER_COUNT,
         orderedAiLiveryIds: prog.qualifyingOrderIds,
+        playerLiveryOverride: chosenLiv,
       });
     },
-    [careerProgress, launchSinglePlayerRace],
+    [careerProgress, careerCircuitId, launchSinglePlayerRace],
   );
 
   const startQuickRace = useCallback(() => {
@@ -449,8 +540,16 @@ export default function App() {
             totalRiders: snapshot.totalRiders,
             weatherPhase: snapshot.weatherPhase,
           });
+          const fullText = `${pre.headline}. ${pre.lines.join(' ')}`;
+          const gridDurationMs =
+            snapshot.sessionType === 'race'
+              ? getStartingGridTotalDurationMs(snapshot.totalRiders)
+              : 0;
+          const targetDurationMs = Math.max(gridDurationMs, estimateCommentaryDurationMs(fullText));
+          sceneRef.current?.setPreRaceDuration(targetDurationMs / 1000);
           sceneRef.current?.getAudio().playBroadcastChime();
-          speakCommentaryText(`${pre.headline}. ${pre.lines.join(' ')}`, mutedRef.current, {
+          speakCommentaryText(fullText, mutedRef.current, {
+            fallbackMs: snapshot.sessionType === 'race' ? gridDurationMs : undefined,
             onDone: () => {
               sceneRef.current?.skipPreRace();
             },
@@ -465,9 +564,10 @@ export default function App() {
           const playerEntry = res.find((r) => r.isPlayer) ?? res[0];
           const curProg = callbacksRef.current.careerProgress;
           const round = getActiveCareerRound(curProg);
-          const fallbackLiv = callbacksRef.current.liveryByClass[curProg.activeClass];
+          const qualiCircuitId = callbacksRef.current.activeCircuitId ?? round.circuitId;
+          const fallbackLiv = getCareerSelectedLivery(curProg);
           const quali = buildQualifyingClassification({
-            circuitId: round.circuitId,
+            circuitId: qualiCircuitId,
             bikeClass: curProg.activeClass,
             aiDifficulty: round.aiDifficulty,
             playerLivery: playerEntry?.livery ?? fallbackLiv,
@@ -488,10 +588,11 @@ export default function App() {
           setCareerOutcome(null);
           setShowPodiumBanner(false);
           setCommentarySpeaking(true);
+          sceneRef.current?.setPostRaceCommentaryActive(true);
           setGameState('gameover');
 
           const qualiComm = buildPostRaceCommentary({
-            circuitId: round.circuitId,
+            circuitId: qualiCircuitId,
             bikeClass: curProg.activeClass,
             sessionType: 'qualifying',
             results: quali.results,
@@ -499,7 +600,10 @@ export default function App() {
           });
           sceneRef.current?.getAudio().playBroadcastChime();
           speakCommentaryText(`${qualiComm.headline}. ${qualiComm.lines.join(' ')}`, mutedRef.current, {
-            onDone: () => setCommentarySpeaking(false),
+            onDone: () => {
+              sceneRef.current?.setPostRaceCommentaryActive(false);
+              setCommentarySpeaking(false);
+            },
           });
           return;
         }
@@ -515,7 +619,7 @@ export default function App() {
         if (callbacksRef.current.activeRaceIsCareer) {
           const curCareer = callbacksRef.current.careerProgress;
           const classPlayed = curCareer.activeClass;
-          const playerLiv = callbacksRef.current.liveryByClass[classPlayed];
+          const playerLiv = getCareerSelectedLivery(curCareer);
           const outcome = applyCareerRaceOutcome(curCareer, res, playerLiv);
           saveCareerProgress(outcome.updated);
           setCareerProgress(outcome.updated);
@@ -547,9 +651,13 @@ export default function App() {
           careerOutcome: finishCareerSummary,
         });
         sceneRef.current?.getAudio().playBroadcastChime();
+        sceneRef.current?.setPostRaceCommentaryActive(true);
         setCommentarySpeaking(true);
         speakCommentaryText(`${postComm.headline}. ${postComm.lines.join(' ')}`, mutedRef.current, {
-          onDone: () => setCommentarySpeaking(false),
+          onDone: () => {
+            sceneRef.current?.setPostRaceCommentaryActive(false);
+            setCommentarySpeaking(false);
+          },
         });
 
         setShowPodiumBanner(true);
@@ -560,6 +668,7 @@ export default function App() {
       },
       onTogglePause: () => {
         stopCommentarySpeech();
+        sceneRef.current?.setPostRaceCommentaryActive(false);
         setGameState((prev) => (prev === 'playing' ? 'paused' : prev === 'paused' ? 'playing' : prev));
       },
       onCameraModeChange: (mode) => {
@@ -567,6 +676,9 @@ export default function App() {
       },
     });
     scene.setSteeringSensitivity(steeringSensitivity);
+    scene.setChaseCameraSettings(chaseCamHeight, chaseCamZoom);
+    scene.getAudio().setSfxVolume(sfxVolume);
+    scene.getAudio().setBgmVolume(bgmVolume);
     sceneRef.current = scene;
 
     // Support ?autostart=1 and ?podium=1
@@ -661,12 +773,15 @@ export default function App() {
         }
       } else if (gameState === 'playing' && hud.preRaceActive) {
         if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
           stopCommentarySpeech();
+          sceneRef.current?.skipPreRace();
         }
       } else if (gameState === 'gameover' && commentarySpeaking) {
         if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
           e.preventDefault();
           stopCommentarySpeech();
+          sceneRef.current?.setPostRaceCommentaryActive(false);
           setCommentarySpeaking(false);
         }
       }
@@ -722,6 +837,18 @@ export default function App() {
 
       {gameState === 'playing' && (
         <>
+          {hud.preRaceActive && hud.sessionType === 'race' && hud.startingGrid.length > 0 && (
+            <StartingGridOverlay
+              circuitId={activeCircuitId}
+              bikeClass={activeBikeClass}
+              slots={hud.startingGrid}
+              elapsedMs={hud.preRaceElapsedMs}
+              onSkip={() => {
+                stopCommentarySpeech();
+                sceneRef.current?.skipPreRace();
+              }}
+            />
+          )}
           <RaceHud
             hud={hud}
             circuitId={activeCircuitId}
@@ -731,7 +858,10 @@ export default function App() {
             touchEnabled={touchEnabled}
             onToggleMute={() => {
               const next = sceneRef.current?.getAudio().toggleMute() ?? !muted;
-              if (next) stopCommentarySpeech();
+              if (next) {
+                stopCommentarySpeech();
+                if (hud.preRaceActive) sceneRef.current?.skipPreRace();
+              }
               setMuted(next);
             }}
             onToggleBgm={() => {
@@ -893,7 +1023,15 @@ export default function App() {
         <CareerModal
           career={careerProgress}
           selectedLivery={careerLivery}
-          onSelectLivery={(liv) => selectLiveryForClass(careerProgress.activeClass, liv)}
+          selectedCircuit={careerCircuitId}
+          onSelectLivery={(liv) => {
+            setCareerProgress((prev) => {
+              const next = selectCareerRider(prev, liv.id);
+              if (next !== prev) saveCareerProgress(next);
+              return next;
+            });
+          }}
+          onSelectCircuit={setCareerCircuitId}
           onStartQualifying={startCareerQualifying}
           onStartNextRound={() => startCareerRace()}
           onResetCareer={() => setCareerProgress(resetCareerProgress())}
@@ -905,7 +1043,11 @@ export default function App() {
         <SettingsModal
           muted={muted}
           bgmEnabled={bgmEnabled}
+          sfxVolume={sfxVolume}
+          bgmVolume={bgmVolume}
           steeringSensitivity={steeringSensitivity}
+          chaseCamHeight={chaseCamHeight}
+          chaseCamZoom={chaseCamZoom}
           onToggleMute={() => {
             const next = sceneRef.current?.getAudio().toggleMute() ?? !muted;
             if (next) stopCommentarySpeech();
@@ -915,12 +1057,52 @@ export default function App() {
             const next = sceneRef.current?.getAudio().toggleBgm() ?? !bgmEnabled;
             setBgmEnabled(next);
           }}
+          onChangeSfxVolume={(val) => {
+            const clamped = clampAudioVolume(val);
+            setSfxVolume(clamped);
+            sceneRef.current?.getAudio().setSfxVolume(clamped);
+            try {
+              window.localStorage.setItem('apexgp_sfx_vol_v1', String(clamped));
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onChangeBgmVolume={(val) => {
+            const clamped = clampAudioVolume(val);
+            setBgmVolume(clamped);
+            sceneRef.current?.getAudio().setBgmVolume(clamped);
+            try {
+              window.localStorage.setItem('apexgp_bgm_vol_v1', String(clamped));
+            } catch {
+              // ignore storage errors
+            }
+          }}
           onChangeSteeringSensitivity={(val) => {
             const clamped = clampSteeringSensitivity(val);
             setSteeringSensitivity(clamped);
             sceneRef.current?.setSteeringSensitivity(clamped);
             try {
               window.localStorage.setItem('apexgp_steer_sens_v1', String(clamped));
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onChangeChaseCamHeight={(val) => {
+            const clamped = clampChaseCamHeight(val);
+            setChaseCamHeight(clamped);
+            sceneRef.current?.setChaseCameraSettings(clamped, chaseCamZoom);
+            try {
+              window.localStorage.setItem('apexgp_cam_height_v1', String(clamped));
+            } catch {
+              // ignore storage errors
+            }
+          }}
+          onChangeChaseCamZoom={(val) => {
+            const clamped = clampChaseCamZoom(val);
+            setChaseCamZoom(clamped);
+            sceneRef.current?.setChaseCameraSettings(chaseCamHeight, clamped);
+            try {
+              window.localStorage.setItem('apexgp_cam_zoom_v1', String(clamped));
             } catch {
               // ignore storage errors
             }

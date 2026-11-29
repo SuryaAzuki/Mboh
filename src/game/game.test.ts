@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildCircuitData,
   buildMinimapGeometry,
+  CIRCUIT_GROUPS,
   CIRCUIT_LIST,
   classifySurface,
   CURB_WIDTH,
   getCircuit,
+  getCircuitsByGroup,
   getGridSlotTransform,
+  GRAVEL_WIDTH,
   isInsideCircuitLoop,
   projectPointToMinimap,
   projectToTrack,
@@ -17,9 +20,13 @@ import {
   updateLapAndCheckpoints,
 } from './trackMath';
 import {
+  clampChaseCamHeight,
+  clampChaseCamZoom,
   computeAiInput,
   computeGearAndRpm,
   createInitialBikeState,
+  DEFAULT_CHASE_CAM_HEIGHT,
+  DEFAULT_CHASE_CAM_ZOOM,
   resetBikeToTrack,
   resolveBikeCollisions,
   resolveSolidCollisions,
@@ -30,10 +37,22 @@ import {
 } from './physics';
 import { TEAM_LIVERIES } from './types';
 
-test('all 6 upgraded championship circuits build closed >3100m technical loops with 19-22 corners', () => {
-  assert.equal(CIRCUIT_LIST.length, 6);
+test('all 7 circuits (Phillips Island + 6 World GP tracks) build closed >3100m loops with valid grouping', () => {
+  assert.equal(CIRCUIT_LIST.length, 7);
+  assert.deepEqual(
+    CIRCUIT_GROUPS.map((g) => g.label),
+    ['Authentic Circuit', 'World GP'],
+  );
   for (const meta of CIRCUIT_LIST) {
-    assert.ok(meta.corners >= 19 && meta.corners <= 22, `${meta.id} corners=${meta.corners}`);
+    if (meta.id === 'phillips_island') {
+      assert.equal(meta.corners, 12);
+      assert.equal(meta.group, 'authentic');
+      assert.equal(meta.groupLabel, 'Authentic Circuit');
+    } else {
+      assert.ok(meta.corners >= 19 && meta.corners <= 22, `${meta.id} corners=${meta.corners}`);
+      assert.equal(meta.group, 'championship');
+      assert.equal(meta.groupLabel, 'World GP');
+    }
     const circuit = getCircuit(meta.id);
     assert.equal(circuit.samples.length, 1000);
     assert.ok(circuit.totalLength > 3100, `${meta.id} perimeter should exceed 3100m, got ${circuit.totalLength}`);
@@ -532,7 +551,7 @@ test('22-rider roster has unique IDs/numbers and Career Qualifying ranks 22-ride
   assert.equal(backRowQuali.playerGridPos, 22);
 });
 
-test('minimap geometry fits all 6 circuits cleanly inside viewport with start/finish marker', () => {
+test('minimap geometry fits all 7 circuits cleanly inside viewport with start/finish marker', () => {
   for (const spec of CIRCUIT_LIST) {
     const circuit = getCircuit(spec.id);
     const geo = buildMinimapGeometry(spec.id, 100, 12);
@@ -574,9 +593,31 @@ test('Moto3, Moto2, and MotoGP each have dedicated 22-rider rosters with unique 
   assert.notEqual(MOTO2_RIDERS[0].riderName, MOTOGP_RIDERS[0].riderName);
 });
 
-test('live leaderboard slices cycle cleanly across 1-5, 6-10, 11-15 and wrap back to 1-5', async () => {
-  const { getLeaderboardPageSlice } = await import('./leaderboard');
-  const { MOTOGP_RIDERS } = await import('./types');
+test('live leaderboard slices cycle across 1-4 and 5-9, format 3-letter codes, and reveal full names every 10s', async () => {
+  const {
+    formatLeaderboardRiderCode,
+    getLeaderboardPageSlice,
+    shouldShowFullLeaderboardNames,
+  } = await import('./leaderboard');
+  const { MOTO2_RIDERS, MOTO3_RIDERS, MOTOGP_RIDERS } = await import('./types');
+
+  // Verify full rider names (no abbreviated "M. Marquez" format) and 3-letter codes ("Mar", "Bag", "Qua")
+  assert.ok(MOTOGP_RIDERS.some((r) => r.riderName === 'Marc Marquez'));
+  assert.ok(MOTOGP_RIDERS.some((r) => r.riderName === 'Francesco Bagnaia'));
+  assert.ok(
+    [...MOTO3_RIDERS, ...MOTO2_RIDERS, ...MOTOGP_RIDERS].every((r) => !/^[A-Z]\.\s/.test(r.riderName)),
+    'all 66 riders should use full first + last names',
+  );
+  assert.equal(formatLeaderboardRiderCode('Marc Marquez'), 'Mar');
+  assert.equal(formatLeaderboardRiderCode('Francesco Bagnaia'), 'Bag');
+  assert.equal(formatLeaderboardRiderCode('Fabio Quartararo'), 'Qua');
+
+  assert.equal(shouldShowFullLeaderboardNames(0), false);
+  assert.equal(shouldShowFullLeaderboardNames(9000), false);
+  assert.equal(shouldShowFullLeaderboardNames(10000), true);
+  assert.equal(shouldShowFullLeaderboardNames(12000), true);
+  assert.equal(shouldShowFullLeaderboardNames(13000), false);
+  assert.equal(shouldShowFullLeaderboardNames(20000), true);
 
   const board = MOTOGP_RIDERS.map((liv, idx) => ({
     id: liv.id,
@@ -590,24 +631,37 @@ test('live leaderboard slices cycle cleanly across 1-5, 6-10, 11-15 and wrap bac
   }));
 
   const page0 = getLeaderboardPageSlice(board, 0);
-  assert.equal(page0.rangeLabel, '1-5');
-  assert.equal(page0.totalPages, 3);
-  assert.deepEqual(page0.rows.map((r) => r.rank), [1, 2, 3, 4, 5]);
+  assert.equal(page0.rangeLabel, '1-4');
+  assert.equal(page0.totalPages, 5);
+  assert.deepEqual(page0.rows.map((r) => r.rank), [1, 2, 3, 4]);
   assert.equal(page0.pinnedPlayer?.rank, 13);
 
   const page1 = getLeaderboardPageSlice(board, 1);
-  assert.equal(page1.rangeLabel, '6-10');
-  assert.deepEqual(page1.rows.map((r) => r.rank), [6, 7, 8, 9, 10]);
+  assert.equal(page1.rangeLabel, '5-9');
+  assert.deepEqual(page1.rows.map((r) => r.rank), [5, 6, 7, 8, 9]);
   assert.equal(page1.pinnedPlayer?.rank, 13);
 
   const page2 = getLeaderboardPageSlice(board, 2);
-  assert.equal(page2.rangeLabel, '11-15');
-  assert.deepEqual(page2.rows.map((r) => r.rank), [11, 12, 13, 14, 15]);
+  assert.equal(page2.rangeLabel, '10-14');
+  assert.deepEqual(page2.rows.map((r) => r.rank), [10, 11, 12, 13, 14]);
   assert.equal(page2.pinnedPlayer, null);
 
   const page3 = getLeaderboardPageSlice(board, 3);
-  assert.equal(page3.rangeLabel, '1-5');
-  assert.equal(page3.pageIndex, 0);
+  assert.equal(page3.rangeLabel, '15-18');
+  assert.deepEqual(page3.rows.map((r) => r.rank), [15, 16, 17, 18]);
+
+  const page4 = getLeaderboardPageSlice(board, 4);
+  assert.equal(page4.rangeLabel, '19-22');
+  assert.deepEqual(page4.rows.map((r) => r.rank), [19, 20, 21, 22]);
+
+  const wrapped = getLeaderboardPageSlice(board, 5);
+  assert.equal(wrapped.rangeLabel, '1-4');
+  assert.equal(wrapped.pageIndex, 0);
+
+  // Smaller race grid (e.g. 8 riders) adapts cleanly without empty trailing pages
+  const shortBoard = board.slice(0, 8);
+  assert.equal(getLeaderboardPageSlice(shortBoard, 0).totalPages, 2);
+  assert.equal(getLeaderboardPageSlice(shortBoard, 1).rangeLabel, '5-8');
 });
 
 test('career qualifying draws AI competitors strictly from the active bike class roster', async () => {
@@ -1145,6 +1199,555 @@ test('3D rider rig includes head, ears, eyes, nose, mouth, body, 5-finger hands 
     }
   }
 });
+
+test('low-side vs high-side crash physics & ragdoll animations separate rider cleanly from bike', async () => {
+  const THREE = await import('three');
+  const { createMotoBikeRig, animateBikeRiderPose } = await import('./bikeMesh');
+  const circuit = getCircuit('lusail');
+
+  const lowBike = createInitialBikeState({
+    id: 'low-bike',
+    name: 'Low Side',
+    livery: TEAM_LIVERIES[0],
+    bikeClass: 'motogp',
+    slotIndex: 0,
+    circuit,
+    isPlayer: true,
+    isRemote: false,
+    isAi: false,
+  });
+  const highBike = createInitialBikeState({
+    id: 'high-bike',
+    name: 'High Side',
+    livery: TEAM_LIVERIES[1],
+    bikeClass: 'motogp',
+    slotIndex: 1,
+    circuit,
+    isPlayer: false,
+    isRemote: false,
+    isAi: true,
+  });
+
+  lowBike.speed = 46;
+  highBike.speed = 46;
+  triggerBikeCrash(lowBike, 1, 'lowside');
+  triggerBikeCrash(highBike, 1, 'highside');
+
+  assert.equal(lowBike.crashType, 'lowside');
+  assert.equal(highBike.crashType, 'highside');
+
+  let peakHighY = 0;
+  let peakBounce = 0;
+  for (let i = 0; i < 14; i++) {
+    stepBikePhysics(lowBike, { throttle: 0, brake: 0, steer: 0, boost: false }, 0.04, circuit, 1000 + i * 40, 3, true);
+    stepBikePhysics(highBike, { throttle: 0, brake: 0, steer: 0, boost: false }, 0.04, circuit, 1000 + i * 40, 3, true);
+    peakHighY = Math.max(peakHighY, highBike.riderCrashY);
+    peakBounce = Math.max(peakBounce, highBike.bikeBounceY);
+  }
+
+  assert.ok(peakHighY > 1.2, `high-side should launch rider airborne (peakHighY=${peakHighY})`);
+  assert.ok(peakBounce > 0.1, `high-side should whip/bounce chassis (peakBounce=${peakBounce})`);
+  assert.ok(lowBike.riderCrashY <= 0.6, `low-side rider stays low sliding on asphalt (${lowBike.riderCrashY})`);
+  assert.equal(lowBike.bikeBounceY, 0);
+
+  // Verify 3D rider rig detaches to root during crash, poses distinct limbs, and reattaches on recovery
+  const origDoc = (globalThis as { document?: unknown }).document;
+  const noopCtx = new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'createLinearGradient' || prop === 'createRadialGradient') {
+          return () => ({ addColorStop: () => {} });
+        }
+        if (prop === 'measureText') return () => ({ width: 20 });
+        return () => {};
+      },
+      set: () => true,
+    },
+  );
+  (globalThis as { document: unknown }).document = {
+    createElement: () => ({ width: 256, height: 256, getContext: () => noopCtx }),
+  };
+
+  try {
+    const tex = new THREE.Texture();
+    const rigHigh = createMotoBikeRig(TEAM_LIVERIES[0], tex, false, 'motogp');
+    const rigLow = createMotoBikeRig(TEAM_LIVERIES[1], tex, false, 'motogp');
+
+    animateBikeRiderPose(rigHigh, {
+      speed: highBike.speed,
+      leanAngle: highBike.leanAngle,
+      steerVisual: 0,
+      gear: 3,
+      brake: 0,
+      isBoosting: false,
+      crashed: true,
+      crashType: 'highside',
+      crashAge: 0.35,
+      crashDirSign: 1,
+      riderCrashPos: { x: highBike.riderCrashX, y: highBike.riderCrashY, z: highBike.riderCrashZ },
+      riderCrashSpin: { x: highBike.riderCrashSpinX, y: highBike.riderCrashSpinY, z: highBike.riderCrashSpinZ },
+      preRaceIdle: false,
+      timeSec: 1.5,
+      riderSeed: 1,
+      dt: 0.04,
+    });
+    assert.equal(rigHigh.riderGroup.parent, rigHigh.root);
+
+    animateBikeRiderPose(rigLow, {
+      speed: lowBike.speed,
+      leanAngle: lowBike.leanAngle,
+      steerVisual: 0,
+      gear: 3,
+      brake: 0,
+      isBoosting: false,
+      crashed: true,
+      crashType: 'lowside',
+      crashAge: 0.35,
+      crashDirSign: 1,
+      riderCrashPos: { x: lowBike.riderCrashX, y: lowBike.riderCrashY, z: lowBike.riderCrashZ },
+      riderCrashSpin: { x: lowBike.riderCrashSpinX, y: lowBike.riderCrashSpinY, z: lowBike.riderCrashSpinZ },
+      preRaceIdle: false,
+      timeSec: 1.5,
+      riderSeed: 2,
+      dt: 0.04,
+    });
+    assert.equal(rigLow.riderGroup.parent, rigLow.root);
+
+    // High-side splays arms wider vs low-side protective elbow tuck
+    assert.ok(
+      Math.abs(rigHigh.riderJoints.leftArm.armPivot.rotation.z) >
+        Math.abs(rigLow.riderJoints.leftArm.armPivot.rotation.z),
+    );
+
+    // Recovery reattaches rider back onto leanGroup
+    animateBikeRiderPose(rigHigh, {
+      speed: 30,
+      leanAngle: 0,
+      steerVisual: 0,
+      gear: 2,
+      brake: 0,
+      isBoosting: false,
+      crashed: false,
+      crashType: null,
+      preRaceIdle: false,
+      timeSec: 4.0,
+      riderSeed: 1,
+      dt: 0.04,
+    });
+    assert.equal(rigHigh.riderGroup.parent, rigHigh.leanGroup);
+
+    rigHigh.dispose();
+    rigLow.dispose();
+    tex.dispose();
+  } finally {
+    if (origDoc === undefined) {
+      delete (globalThis as { document?: unknown }).document;
+    } else {
+      (globalThis as { document?: unknown }).document = origDoc;
+    }
+  }
+});
+
+test('male commentary voice picker strictly rejects female/ambiguous voices and holds completion until speech ends', async () => {
+  const { isConfirmedMaleVoice, isProbablyFemaleVoice, pickMaleEnglishVoice, speakCommentaryText, stopCommentarySpeech } = await import(
+    './commentary'
+  );
+
+  assert.equal(isProbablyFemaleVoice({ name: 'Google US English', lang: 'en-US' }), true);
+  assert.equal(isProbablyFemaleVoice({ name: 'Google UK English Female', lang: 'en-GB' }), true);
+  assert.equal(isProbablyFemaleVoice({ name: 'Google UK English Male', lang: 'en-GB' }), false);
+  assert.equal(isConfirmedMaleVoice({ name: 'Google UK English Male', lang: 'en-GB' }), true);
+  assert.equal(isConfirmedMaleVoice({ name: 'English United States', lang: 'en-US' }), false);
+
+  // Female-only or ambiguous default voices MUST return null so a woman voice never plays
+  assert.equal(
+    pickMaleEnglishVoice([
+      { name: 'Google US English', lang: 'en-US', default: true },
+      { name: 'Google UK English Female', lang: 'en-GB', default: false },
+      { name: 'Microsoft Zira Desktop', lang: 'en-US', default: false },
+      { name: 'Samantha', lang: 'en-US', default: false },
+    ]),
+    null,
+  );
+  assert.equal(
+    pickMaleEnglishVoice([{ name: 'English (United States)', lang: 'en-US', default: true }]),
+    null,
+  );
+
+  const pickedChrome = pickMaleEnglishVoice([
+    { name: 'Google US English', lang: 'en-US', default: true },
+    { name: 'Google UK English Female', lang: 'en-GB', default: false },
+    { name: 'Google UK English Male', lang: 'en-GB', default: false },
+  ]);
+  assert.equal(pickedChrome?.name, 'Google UK English Male');
+
+  const pickedFallback = pickMaleEnglishVoice([
+    { name: 'Google US English', lang: 'en-US', default: true },
+    { name: 'Microsoft Guy Online (Natural) - English (United States)', lang: 'en-US', default: false },
+  ]);
+  assert.ok(pickedFallback?.name.includes('Guy'));
+
+  // Verify speakCommentaryText waits until utter.onend fires when speechSynthesis is speaking
+  const origWin = (globalThis as { window?: unknown }).window;
+  const origUtter = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+
+  type MockUtter = {
+    voice?: unknown;
+    pitch?: number;
+    onstart?: () => void;
+    onend?: () => void;
+  };
+  let capturedUtter: MockUtter | null = null;
+  const mockSynth = {
+    speaking: false,
+    pending: false,
+    cancel: () => {
+      mockSynth.speaking = false;
+    },
+    getVoices: () => [
+      { name: 'Google US English', lang: 'en-US', default: true },
+      { name: 'Google UK English Male', lang: 'en-GB', default: false },
+    ],
+    speak: (u: MockUtter) => {
+      capturedUtter = u;
+      mockSynth.speaking = true;
+      u.onstart?.();
+    },
+  };
+
+  (globalThis as { SpeechSynthesisUtterance: unknown }).SpeechSynthesisUtterance = class {
+    text: string;
+    lang = '';
+    pitch = 1;
+    rate = 1;
+    volume = 1;
+    constructor(text: string) {
+      this.text = text;
+    }
+  };
+  (globalThis as { window: unknown }).window = {
+    speechSynthesis: mockSynth,
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    setInterval: globalThis.setInterval.bind(globalThis),
+    clearInterval: globalThis.clearInterval.bind(globalThis),
+  };
+
+  try {
+    let finished = false;
+    speakCommentaryText('Marco Bellini live trackside before race countdown starts.', false, {
+      onDone: () => {
+        finished = true;
+      },
+      fallbackMs: 5000,
+    });
+    const utter = capturedUtter as MockUtter | null;
+    assert.ok(utter !== null);
+    assert.equal((utter.voice as { name: string }).name, 'Google UK English Male');
+    assert.equal(finished, false, 'race must NOT start while commentator is still speaking');
+
+    // Simulate speech completing > 600ms later
+    await new Promise((r) => setTimeout(r, 650));
+    assert.equal(finished, false, 'still speaking -> still waiting');
+    mockSynth.speaking = false;
+    utter.onend?.();
+    assert.equal(finished, true, 'race should start once commentator finishes speaking');
+    stopCommentarySpeech();
+
+    // Verify female-only voice pool NEVER calls synth.speak() (man commentary only)
+    let spokenWithFemalePool = false;
+    let femaleFallbackDone = false;
+    mockSynth.getVoices = () => [{ name: 'Google US English', lang: 'en-US', default: true }];
+    mockSynth.speak = () => {
+      spokenWithFemalePool = true;
+    };
+    speakCommentaryText('Should stay silent if only woman voice installed.', false, {
+      fallbackMs: 60,
+      onDone: () => {
+        femaleFallbackDone = true;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(spokenWithFemalePool, false, 'female voice must NEVER speak');
+    assert.equal(femaleFallbackDone, true, 'fallback timer must still complete starting grid flow');
+    stopCommentarySpeech();
+  } finally {
+    if (origWin === undefined) delete (globalThis as { window?: unknown }).window;
+    else (globalThis as { window?: unknown }).window = origWin;
+    if (origUtter === undefined) delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+    else (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = origUtter;
+  }
+});
+
+test('pile-of-tires barriers replace guardrails only on select outer bends while keeping straights & other turns Armco', async () => {
+  const { buildTireBarrierZones, isInsideTireBarrierZone } = await import('./tracksideLayout');
+
+  for (const spec of CIRCUIT_LIST) {
+    const circuit = getCircuit(spec.id);
+    const zones = buildTireBarrierZones(circuit);
+    assert.ok(zones.length >= 1 && zones.length <= 3, `${spec.id} should have 1-3 bend tire zones, got ${zones.length}`);
+    for (const z of zones) {
+      const smp = sampleTrackAtS(circuit, z.centerS);
+      assert.ok(Math.abs(smp.curvature) >= 0.0038, `${spec.id} tire zone must sit on a bend`);
+      assert.equal(isInsideTireBarrierZone(zones, z.centerS, z.sideSign), true);
+      assert.equal(isInsideTireBarrierZone(zones, z.centerS, (z.sideSign * -1) as 1 | -1), false);
+    }
+    // Main straight near Start/Finish line preserves steel guardrails (not tire piles)
+    assert.equal(isInsideTireBarrierZone(zones, START_LINE_S, 1), false);
+    assert.equal(isInsideTireBarrierZone(zones, START_LINE_S, -1), false);
+  }
+});
+
+test('adboards render graphic artwork with 3s rotation and podium displays circuit winner + national flags', async () => {
+  const fs = await import('node:fs');
+  const { ADBOARD_CYCLE_SEC, ADBOARD_PAIRS, getAdboardCycleState } = await import('./textures');
+
+  assert.equal(ADBOARD_CYCLE_SEC, 3.0);
+  assert.equal(ADBOARD_PAIRS[0][0].mainText, 'STICK GP');
+  assert.equal(ADBOARD_PAIRS[0][1].mainText, 'adidas');
+  assert.equal(ADBOARD_PAIRS[4][0].mainText, 'STICK OIL');
+  for (const pair of ADBOARD_PAIRS) {
+    assert.ok(pair[0].artwork && pair[1].artwork, 'every adboard brand must specify graphic artwork');
+  }
+
+  const at0 = getAdboardCycleState(0, 0.5);
+  assert.equal(at0.current.mainText, 'STICK GP');
+  assert.equal(at0.transitionProgress, 0);
+
+  const wipe = getAdboardCycleState(0, 2.85);
+  assert.ok(wipe.transitionProgress > 0 && wipe.transitionProgress < 1, 'should smoothly wipe right before 3s');
+
+  const at3 = getAdboardCycleState(0, 3.5);
+  assert.equal(at3.current.mainText, 'adidas');
+
+  const at6 = getAdboardCycleState(0, 6.5);
+  assert.equal(at6.current.mainText, 'STICK GP');
+
+  const titleSrc = fs.readFileSync('src/components/TitleScreen.tsx', 'utf8');
+  const indexSrc = fs.readFileSync('index.html', 'utf8');
+  const metaSrc = fs.readFileSync('metadata.json', 'utf8');
+  const podiumSrc = fs.readFileSync('src/game/podiumMesh.ts', 'utf8');
+  const raceModalSrc = fs.readFileSync('src/components/RaceModals.tsx', 'utf8');
+  assert.ok(titleSrc.includes('STICK GP') && !titleSrc.includes('APEX GP'));
+  assert.ok(indexSrc.includes('STICK GP') && !indexSrc.includes('APEX GP'));
+  assert.ok(metaSrc.includes('STICK GP') && !metaSrc.includes('APEX GP'));
+  assert.ok(
+    !podiumSrc.includes("'STICK GP'") && !podiumSrc.includes('PODIUM CEREMONY'),
+    '3D podium backdrop must replace STICK GP / PODIUM CEREMONY with winner name & circuit title',
+  );
+  assert.ok(podiumSrc.includes('drawNationalFlagOnCanvas') && podiumSrc.includes('WINNER'));
+  assert.ok(!raceModalSrc.includes('Podium Ceremony · Parc Fermé'));
+});
+
+test('all 7 circuits maintain full trackside clearance with zero buildings, tribuns, spectators, or flags on the track', async () => {
+  const { buildTracksideLayout } = await import('./tracksideLayout');
+  const clearThreshold = TRACK_HALF_WIDTH + CURB_WIDTH;
+
+  for (const spec of CIRCUIT_LIST) {
+    const circuit = getCircuit(spec.id);
+    const layout = buildTracksideLayout(circuit);
+    assert.equal(layout.grandstands.length, 4, `${spec.id} expected 4 grandstands`);
+
+    for (const c of layout.colliders) {
+      if (c.kind !== 'tribun' && c.kind !== 'building') continue;
+      // Check center + 4 corners of building/tribun footprint against asphalt/curbs
+      for (const sx of [-1, 0, 1]) {
+        for (const sz of [-1, 0, 1]) {
+          const lx = sx * c.halfX;
+          const lz = sz * c.halfZ;
+          const wx = c.x + lx * c.cosH + lz * c.sinH;
+          const wz = c.z - lx * c.sinH + lz * c.cosH;
+          const proj = projectToTrack(circuit, wx, wz);
+          assert.ok(
+            proj.absOffset >= clearThreshold + 2.0,
+            `${spec.id} collider ${c.id} overlaps track/curb (absOffset=${proj.absOffset.toFixed(2)}m)`,
+          );
+        }
+      }
+    }
+
+    for (const sp of layout.spectators) {
+      const proj = projectToTrack(circuit, sp.x, sp.z);
+      assert.ok(
+        proj.absOffset >= TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH,
+        `${spec.id} spectator overlaps track/gravel (${proj.absOffset.toFixed(2)}m)`,
+      );
+    }
+
+    for (const fl of layout.flags) {
+      const proj = projectToTrack(circuit, fl.x, fl.z);
+      assert.ok(
+        proj.absOffset >= TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH,
+        `${spec.id} supporter flag overlaps track/gravel (${proj.absOffset.toFixed(2)}m)`,
+      );
+    }
+  }
+});
+
+test('Phillips Island belongs to Authentic Circuit group and AI completes a full clean lap', () => {
+  const authentic = getCircuitsByGroup('authentic');
+  assert.equal(authentic.length, 1);
+  assert.equal(authentic[0].id, 'phillips_island');
+  assert.equal(authentic[0].name, 'Phillips Island');
+  assert.equal(authentic[0].corners, 12);
+
+  const worldGp = getCircuitsByGroup('championship');
+  assert.equal(worldGp.length, 6);
+
+  const circuit = getCircuit('phillips_island');
+  const ai = createInitialBikeState({
+    id: 'ai-phillips',
+    name: 'AI Phillips',
+    livery: TEAM_LIVERIES[0],
+    bikeClass: 'motogp',
+    slotIndex: 0,
+    circuit,
+    isPlayer: false,
+    isRemote: false,
+    isAi: true,
+    aiPaceFactor: 1.0,
+  });
+
+  let crashCount = 0;
+  let maxOffset = 0;
+  for (let step = 0; step < 2600; step++) {
+    const input = computeAiInput(ai, circuit, [ai]);
+    const res = stepBikePhysics(ai, input, 0.04, circuit, step * 40, 3, true);
+    if (res.justCrashed) crashCount++;
+    maxOffset = Math.max(maxOffset, Math.abs(ai.trackOffset));
+  }
+  assert.equal(crashCount, 0, `AI crashed ${crashCount} times on Phillips Island`);
+  assert.ok(ai.lap >= 2, `AI should complete at least 1 lap on Phillips Island, got lap=${ai.lap}`);
+  assert.ok(maxOffset < TRACK_HALF_WIDTH + CURB_WIDTH + 3.5, `maxOffset=${maxOffset}`);
+});
+
+test('audio SFX/BGM volume, chase camera height/zoom clamps, and commentary duration estimates behave safely', async () => {
+  const { clampAudioVolume, DEFAULT_BGM_VOLUME, DEFAULT_SFX_VOLUME } = await import('./audio');
+  const { estimateCommentaryDurationMs } = await import('./commentary');
+
+  assert.equal(DEFAULT_SFX_VOLUME, 0.85);
+  assert.equal(DEFAULT_BGM_VOLUME, 0.75);
+  assert.equal(clampAudioVolume(-0.4), 0);
+  assert.equal(clampAudioVolume(1.8), 1);
+  assert.equal(clampAudioVolume(0.45), 0.45);
+
+  assert.equal(clampChaseCamHeight(0.2), 1.1);
+  assert.equal(clampChaseCamHeight(9.0), 3.4);
+  assert.equal(clampChaseCamHeight(Number.NaN), DEFAULT_CHASE_CAM_HEIGHT);
+  assert.equal(clampChaseCamHeight(2.65), 2.65);
+
+  assert.equal(clampChaseCamZoom(0.5), 2.6);
+  assert.equal(clampChaseCamZoom(15.0), 7.5);
+  assert.equal(clampChaseCamZoom(Number.NaN), DEFAULT_CHASE_CAM_ZOOM);
+  assert.equal(clampChaseCamZoom(6.1), 6.1);
+
+  const durShort = estimateCommentaryDurationMs('Short line.');
+  const durLong = estimateCommentaryDurationMs(
+    'Good afternoon everybody, we are live from Phillips Island in Australia for a thrilling twenty-two rider MotoGP showdown across Bass Strait.',
+  );
+  assert.ok(durShort >= 3600);
+  assert.ok(durLong > durShort);
+});
+
+test('career rider selection locks once chosen and unlocks only when career is reset', async () => {
+  const {
+    createDefaultCareerProgress,
+    getCareerSelectedLivery,
+    resetCareerProgress,
+    selectCareerRider,
+  } = await import('./career');
+  const { MOTO3_RIDERS } = await import('./types');
+
+  let prog = createDefaultCareerProgress();
+  assert.equal(prog.lockedRiderId, null);
+
+  // Pick 2nd Moto3 rider -> locks immediately
+  const firstPick = MOTO3_RIDERS[1];
+  const secondPick = MOTO3_RIDERS[4];
+  prog = selectCareerRider(prog, firstPick.id);
+  assert.equal(prog.lockedRiderId, firstPick.id);
+  assert.equal(getCareerSelectedLivery(prog).id, firstPick.id);
+
+  // Attempting to switch to another rider without resetting career is blocked
+  const blocked = selectCareerRider(prog, secondPick.id);
+  assert.equal(blocked.lockedRiderId, firstPick.id);
+  assert.equal(getCareerSelectedLivery(blocked).id, firstPick.id);
+
+  // Resetting career clears the rider lock and permits choosing a new rider
+  const afterReset = resetCareerProgress();
+  assert.equal(afterReset.lockedRiderId, null);
+  const rePicked = selectCareerRider(afterReset, secondPick.id);
+  assert.equal(rePicked.lockedRiderId, secondPick.id);
+});
+
+test('Starting Grid lineup paginates 22 riders across 3x2 cards (1-6, 7-12, 13-18, 19-22) with staggered formation rows', async () => {
+  const {
+    buildStartingGridEntries,
+    buildStartingGridFormationRows,
+    CIRCUIT_COUNTRY_CODE,
+    getCircuitBroadcastHeadline,
+    getStartingGridPageState,
+    getStartingGridTotalDurationMs,
+    GRID_PAGE_DURATION_MS,
+  } = await import('./startingGrid');
+  const { COUNTRY_NAMES, MOTOGP_RIDERS } = await import('./types');
+
+  // All 7 circuits map to valid flags including QA (Lusail) and MY (Sepang)
+  for (const spec of CIRCUIT_LIST) {
+    const code = CIRCUIT_COUNTRY_CODE[spec.id];
+    assert.ok(COUNTRY_NAMES[code], `missing circuit country mapping for ${spec.id}`);
+  }
+  assert.equal(CIRCUIT_COUNTRY_CODE.sepang, 'MY');
+  assert.equal(CIRCUIT_COUNTRY_CODE.lusail, 'QA');
+  assert.equal(CIRCUIT_COUNTRY_CODE.phillips_island, 'AU');
+  assert.ok(getCircuitBroadcastHeadline('sepang').includes('MALAYSIA'));
+
+  const slots = MOTOGP_RIDERS.map((liv, idx) => ({
+    id: idx === 4 ? 'local' : `ai-${idx + 1}`,
+    gridPos: idx + 1,
+    name: liv.riderName,
+    teamName: liv.name,
+    liveryId: liv.id,
+    number: liv.number,
+    nationality: liv.nationality,
+    primaryHex: liv.primaryHex,
+    secondaryHex: liv.secondaryHex,
+    accentHex: liv.accentHex,
+    isPlayer: idx === 4,
+  }));
+
+  const entries = buildStartingGridEntries(slots, 'sepang', 'motogp');
+  assert.equal(entries.length, 22);
+  assert.equal(entries[0].formattedMark, '1:58.303');
+  assert.ok(entries[1].formattedMark.startsWith('+') && entries[1].gapMs > 0);
+  assert.ok(entries[21].gapMs > entries[1].gapMs);
+
+  const p0 = getStartingGridPageState(0, 22);
+  assert.equal(p0.rangeLabel, '1-6');
+  assert.equal(p0.totalPages, 4);
+
+  const p1 = getStartingGridPageState(GRID_PAGE_DURATION_MS + 50, 22);
+  assert.equal(p1.rangeLabel, '7-12');
+
+  const p2 = getStartingGridPageState(GRID_PAGE_DURATION_MS * 2 + 50, 22);
+  assert.equal(p2.rangeLabel, '13-18');
+
+  const p3 = getStartingGridPageState(GRID_PAGE_DURATION_MS * 3 + 50, 22);
+  assert.equal(p3.rangeLabel, '19-22');
+
+  assert.equal(getStartingGridTotalDurationMs(22), 4 * GRID_PAGE_DURATION_MS);
+
+  const rows = buildStartingGridFormationRows(entries);
+  assert.equal(rows.length, 8);
+  assert.equal(rows[0].length, 3);
+  assert.equal(rows[7].length, 1);
+  assert.equal(rows[7][0].gridPos, 22);
+});
+
+
+
+
 
 
 

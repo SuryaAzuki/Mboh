@@ -1,6 +1,6 @@
 {
-  "name": "APEX GP // LAN MotoGP 3D",
-  "short_name": "APEX GP",
+  "name": "STICK GP // LAN MotoGP 3D",
+  "short_name": "STICK GP",
   "description": "3D LAN Multiplayer MotoGP Racing Game",
   "start_url": "/?autostart=0",
   "display": "fullscreen",

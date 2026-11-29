@@ -5,14 +5,30 @@ import {
   getCareerSeasonStandings,
   type CareerProgress,
 } from '../game/career';
-import { BIKE_CLASSES, COUNTRY_NAMES, getClassLiveries, type TeamLivery } from '../game/types';
+import {
+  buildMinimapGeometry,
+  CIRCUIT_GROUPS,
+  CIRCUIT_SPECS,
+  getCircuit,
+  getCircuitsByGroup,
+} from '../game/trackMath';
+import {
+  BIKE_CLASSES,
+  COUNTRY_NAMES,
+  getClassLiveries,
+  type CircuitGroupId,
+  type CircuitId,
+  type TeamLivery,
+} from '../game/types';
 import { formatRaceTime } from './RaceHud';
 import { NationalFlag, RiderMiniFace } from './RiderAvatarBadge';
 
 interface CareerModalProps {
   career: CareerProgress;
   selectedLivery: TeamLivery;
+  selectedCircuit: CircuitId;
   onSelectLivery: (livery: TeamLivery) => void;
+  onSelectCircuit: (circuitId: CircuitId) => void;
   onStartQualifying: () => void;
   onStartNextRound: () => void;
   onResetCareer: () => void;
@@ -22,7 +38,9 @@ interface CareerModalProps {
 export const CareerModal: React.FC<CareerModalProps> = ({
   career,
   selectedLivery,
+  selectedCircuit,
   onSelectLivery,
+  onSelectCircuit,
   onStartQualifying,
   onStartNextRound,
   onResetCareer,
@@ -33,6 +51,10 @@ export const CareerModal: React.FC<CareerModalProps> = ({
   const activeRound = getActiveCareerRound(career);
   const classSpec = BIKE_CLASSES[career.activeClass];
   const classLiveries = getClassLiveries(career.activeClass);
+  const selectedCircuitMeta = CIRCUIT_SPECS[selectedCircuit] ?? CIRCUIT_SPECS.lusail;
+  const [circuitGroup, setCircuitGroup] = useState<CircuitGroupId>(selectedCircuitMeta.group);
+  const groupCircuits = useMemo(() => getCircuitsByGroup(circuitGroup), [circuitGroup]);
+  const circuitPreview = useMemo(() => buildMinimapGeometry(selectedCircuit, 68, 9), [selectedCircuit]);
 
   const standings = useMemo(
     () => getCareerSeasonStandings(career, selectedLivery.riderName, selectedLivery),
@@ -42,6 +64,14 @@ export const CareerModal: React.FC<CareerModalProps> = ({
   const nextClassLabel =
     career.activeClass === 'moto3' ? 'Moto2' : career.activeClass === 'moto2' ? 'MotoGP' : null;
   const seasonProgressPct = Math.round((career.currentRoundIndex / champ.rounds.length) * 100);
+
+  const handleGroupChange = (group: CircuitGroupId) => {
+    setCircuitGroup(group);
+    const list = getCircuitsByGroup(group);
+    if (list.length > 0 && !list.some((c) => c.id === selectedCircuit)) {
+      onSelectCircuit(list[0].id);
+    }
+  };
 
   return (
     <div
@@ -134,18 +164,19 @@ export const CareerModal: React.FC<CareerModalProps> = ({
                 </span>
                 <button
                   type="button"
+                  data-testid="reset-career-btn"
                   onClick={onResetCareer}
-                  className="text-slate-400 hover:text-red-400 underline cursor-pointer"
+                  className="text-slate-300 hover:text-red-400 font-bold underline cursor-pointer"
                 >
-                  Reset Season
+                  Reset Career
                 </button>
               </div>
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-700/80">
-              <div className="flex items-center justify-between text-xs mb-2">
+              <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
                 <span className="font-bold uppercase tracking-wider text-amber-300">
-                  {classSpec.label} Rider (22 Grid)
+                  {classSpec.label} Rider
                 </span>
                 <span className="font-bold text-white flex items-center gap-1.5">
                   <NationalFlag code={selectedLivery.nationality} size="xs" />
@@ -154,21 +185,134 @@ export const CareerModal: React.FC<CareerModalProps> = ({
                   </span>
                 </span>
               </div>
+              <div className="flex items-center justify-between mb-2">
+                {career.lockedRiderId ? (
+                  <span
+                    data-testid="career-rider-locked-badge"
+                    className="text-[10px] font-black uppercase tracking-wider text-amber-300"
+                  >
+                    Contract Locked · Reset Career to Change Rider
+                  </span>
+                ) : (
+                  <span
+                    data-testid="career-rider-unlocked-badge"
+                    className="text-[10px] font-black uppercase tracking-wider text-emerald-400"
+                  >
+                    Choose 1 Rider (Locks Until Career Reset)
+                  </span>
+                )}
+              </div>
               <div className="grid grid-cols-6 sm:grid-cols-11 gap-1">
                 {classLiveries.map((liv) => {
                   const active = liv.id === selectedLivery.id;
+                  const isLockedOut = career.lockedRiderId !== null && !active;
                   return (
                     <button
                       key={liv.id}
                       type="button"
+                      data-testid={`career-rider-btn-${liv.number}`}
+                      disabled={isLockedOut}
                       onClick={() => onSelectLivery(liv)}
-                      title={`${liv.riderName} (${COUNTRY_NAMES[liv.nationality]})`}
-                      className={`h-7 rounded border-2 text-[10px] font-black text-white cursor-pointer transition-transform ${
-                        active ? 'border-amber-300 scale-105 shadow' : 'border-white/20 opacity-85 hover:opacity-100'
+                      title={
+                        isLockedOut
+                          ? `Rider locked for career (${selectedLivery.riderName}). Reset Career to switch.`
+                          : `${liv.riderName} (${COUNTRY_NAMES[liv.nationality]})`
+                      }
+                      className={`h-7 rounded border-2 text-[10px] font-black text-white transition-transform ${
+                        active
+                          ? 'border-amber-300 scale-105 shadow cursor-default ring-1 ring-amber-400/60'
+                          : isLockedOut
+                          ? 'border-slate-700 opacity-30 grayscale cursor-not-allowed'
+                          : 'border-white/25 opacity-90 hover:opacity-100 hover:scale-105 cursor-pointer'
                       }`}
                       style={{ backgroundColor: liv.primaryHex }}
                     >
                       #{liv.number}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Circuit > Authentic Circuit / World GP Selector */}
+          <div className="p-3 rounded-xl bg-slate-900/90 border border-cyan-500/30 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span data-testid="career-circuit-breadcrumb" className="text-xs font-black uppercase tracking-wider text-cyan-300">
+                Circuit &gt; {circuitGroup === 'authentic' ? 'Authentic Circuit' : 'World GP'}
+              </span>
+              <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 gap-1">
+                {CIRCUIT_GROUPS.map((grp) => {
+                  const active = grp.id === circuitGroup;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      data-testid={`career-circuit-group-${grp.id}`}
+                      onClick={() => handleGroupChange(grp.id)}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                        active
+                          ? grp.id === 'authentic'
+                            ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white'
+                            : 'bg-gradient-to-r from-red-600 to-orange-500 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {grp.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <svg
+                width={68}
+                height={68}
+                viewBox="0 0 68 68"
+                aria-label={`${selectedCircuitMeta.name} layout preview`}
+                className="shrink-0 rounded-lg bg-[#08101c] border border-slate-800"
+              >
+                <path
+                  d={circuitPreview.pathD}
+                  fill="none"
+                  stroke="#38bdf8"
+                  strokeWidth={2.5}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1={circuitPreview.startLine.x1}
+                  y1={circuitPreview.startLine.y1}
+                  x2={circuitPreview.startLine.x2}
+                  y2={circuitPreview.startLine.y2}
+                  stroke="#facc15"
+                  strokeWidth={2.2}
+                />
+              </svg>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 flex-1">
+                {groupCircuits.map((c) => {
+                  const active = c.id === selectedCircuit;
+                  const lenKm = (getCircuit(c.id).totalLength / 1000).toFixed(2);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-testid={`career-circuit-item-${c.id}`}
+                      onClick={() => {
+                        setCircuitGroup(c.group);
+                        onSelectCircuit(c.id);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-left cursor-pointer transition-all ${
+                        active
+                          ? 'bg-gradient-to-r from-amber-950/75 to-slate-800 border-amber-400 text-white shadow'
+                          : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <div className="text-[11px] font-black truncate">{c.name}</div>
+                      <div className="text-[10px] text-slate-400 truncate">
+                        {c.country} · {lenKm} km · {c.corners}T
+                      </div>
                     </button>
                   );
                 })}
@@ -211,7 +355,7 @@ export const CareerModal: React.FC<CareerModalProps> = ({
           </div>
 
           {activeTab === 'calendar' ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-64 overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-52 overflow-y-auto pr-1">
               {champ.rounds.map((r, idx) => {
                 const isCompleted = idx < career.currentRoundIndex;
                 const isCurrent = idx === career.currentRoundIndex;
@@ -245,7 +389,7 @@ export const CareerModal: React.FC<CareerModalProps> = ({
               })}
             </div>
           ) : (
-            <div data-testid="career-standings-table" className="space-y-1 max-h-64 overflow-y-auto pr-1">
+            <div data-testid="career-standings-table" className="space-y-1 max-h-52 overflow-y-auto pr-1">
               {standings.map((row) => (
                 <React.Fragment key={row.id}>
                   <div
@@ -302,8 +446,8 @@ export const CareerModal: React.FC<CareerModalProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-700/70">
             <div className="text-xs text-slate-300 space-y-0.5">
               <div>
-                Round {activeRound.roundNumber}: <strong className="text-white">{activeRound.grandPrixName}</strong> (
-                {activeRound.circuitName})
+                Round {activeRound.roundNumber}: <strong className="text-white">{activeRound.grandPrixName}</strong> ·{' '}
+                <strong className="text-cyan-300">{selectedCircuitMeta.name}</strong>
               </div>
               {career.qualifyingGridPos ? (
                 <div className="text-[11px] font-bold text-emerald-400">

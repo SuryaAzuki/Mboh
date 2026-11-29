@@ -81,7 +81,7 @@ export const AndroidApkModal: React.FC<AndroidApkModalProps> = ({ onClose }) => 
 
           <a
             href={downloadHref}
-            download="ApexGP-LAN-MotoGP-Android-APK-Project.zip"
+            download="StickGP-LAN-MotoGP-Android-APK-Project.zip"
             onClick={handleDownload}
             className="block w-full text-center py-3.5 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-wider text-sm shadow-lg transition-colors"
           >

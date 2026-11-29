@@ -1,10 +1,18 @@
-import React from 'react';
-import { CIRCUIT_LIST, getCircuit } from '../game/trackMath';
+import React, { useMemo, useState } from 'react';
+import {
+  buildMinimapGeometry,
+  CIRCUIT_GROUPS,
+  CIRCUIT_LIST,
+  CIRCUIT_SPECS,
+  getCircuit,
+  getCircuitsByGroup,
+} from '../game/trackMath';
 import {
   BIKE_CLASSES,
   COUNTRY_NAMES,
   getClassLiveries,
   type BikeClassId,
+  type CircuitGroupId,
   type CircuitId,
   type TeamLivery,
 } from '../game/types';
@@ -41,9 +49,20 @@ export const QuickRaceModal: React.FC<QuickRaceModalProps> = ({
   onStartRace,
   onClose,
 }) => {
-  const activeCircuitMeta = CIRCUIT_LIST.find((c) => c.id === selectedCircuit) ?? CIRCUIT_LIST[0];
+  const activeCircuitMeta = CIRCUIT_SPECS[selectedCircuit] ?? CIRCUIT_LIST[0];
+  const [selectedGroup, setSelectedGroup] = useState<CircuitGroupId>(activeCircuitMeta.group);
   const activeCircuitData = getCircuit(selectedCircuit);
   const classLiveries = getClassLiveries(quickClass);
+  const groupCircuits = useMemo(() => getCircuitsByGroup(selectedGroup), [selectedGroup]);
+  const circuitPreview = useMemo(() => buildMinimapGeometry(selectedCircuit, 92, 12), [selectedCircuit]);
+
+  const handleGroupSwitch = (group: CircuitGroupId) => {
+    setSelectedGroup(group);
+    const list = getCircuitsByGroup(group);
+    if (list.length > 0 && !list.some((c) => c.id === selectedCircuit)) {
+      onSelectCircuit(list[0].id);
+    }
+  };
 
   return (
     <div
@@ -196,24 +215,54 @@ export const QuickRaceModal: React.FC<QuickRaceModalProps> = ({
               </div>
             </div>
 
-            {/* Right: Circuit Selection */}
-            <div className="space-y-3">
+            {/* Right: Circuit Selection grouped under Circuit > Authentic Circuit / World GP */}
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold uppercase tracking-wider text-amber-300">Select Circuit</span>
+                <span data-testid="quick-circuit-breadcrumb" className="font-bold uppercase tracking-wider text-amber-300">
+                  Circuit &gt; {selectedGroup === 'authentic' ? 'Authentic Circuit' : 'World GP'}
+                </span>
                 <span className="font-bold text-cyan-300 tabular-nums">
                   {(activeCircuitData.totalLength / 1000).toFixed(2)} km · {activeCircuitMeta.corners} Turns
                 </span>
               </div>
 
-              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-                {CIRCUIT_LIST.map((c) => {
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-slate-900 border border-slate-800">
+                {CIRCUIT_GROUPS.map((grp) => {
+                  const active = grp.id === selectedGroup;
+                  const count = getCircuitsByGroup(grp.id).length;
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      data-testid={`quick-circuit-group-${grp.id}`}
+                      onClick={() => handleGroupSwitch(grp.id)}
+                      className={`py-1.5 px-2.5 rounded-md text-[11px] font-black uppercase tracking-wider cursor-pointer transition-colors ${
+                        active
+                          ? grp.id === 'authentic'
+                            ? 'bg-gradient-to-r from-emerald-600 to-teal-500 text-white shadow'
+                            : 'bg-gradient-to-r from-red-600 to-orange-500 text-white shadow'
+                          : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                      }`}
+                    >
+                      {grp.label} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {groupCircuits.map((c) => {
                   const active = c.id === selectedCircuit;
                   const lenKm = (getCircuit(c.id).totalLength / 1000).toFixed(2);
                   return (
                     <button
                       key={c.id}
                       type="button"
-                      onClick={() => onSelectCircuit(c.id)}
+                      data-testid={`quick-circuit-item-${c.id}`}
+                      onClick={() => {
+                        setSelectedGroup(c.group);
+                        onSelectCircuit(c.id);
+                      }}
                       className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border text-left cursor-pointer transition-all ${
                         active
                           ? 'bg-gradient-to-r from-amber-950/60 to-slate-800 border-amber-400 text-white shadow'
@@ -242,10 +291,45 @@ export const QuickRaceModal: React.FC<QuickRaceModalProps> = ({
                 })}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-slate-900/95 border border-cyan-500/25 text-[11px] text-slate-200 leading-relaxed">
-                <div>{activeCircuitMeta.description}</div>
-                <div className="mt-1 text-cyan-300 font-semibold">
-                  Weather Forecast: Starts Clear Skies · Random Rain Patches Possible
+              <div className="p-2.5 rounded-lg bg-slate-900/95 border border-cyan-500/25 flex items-center gap-3 text-[11px] text-slate-200 leading-relaxed">
+                <svg
+                  width={92}
+                  height={92}
+                  viewBox="0 0 92 92"
+                  aria-label={`${activeCircuitMeta.name} track map preview`}
+                  className="shrink-0 rounded-lg bg-[#08101c] border border-slate-800"
+                >
+                  <path
+                    d={circuitPreview.pathD}
+                    fill="none"
+                    stroke="#1e293b"
+                    strokeWidth={6}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={circuitPreview.pathD}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth={2.5}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={circuitPreview.startLine.x1}
+                    y1={circuitPreview.startLine.y1}
+                    x2={circuitPreview.startLine.x2}
+                    y2={circuitPreview.startLine.y2}
+                    stroke="#facc15"
+                    strokeWidth={2.5}
+                  />
+                </svg>
+                <div className="min-w-0">
+                  <div className="font-bold text-white mb-0.5">{activeCircuitMeta.name}</div>
+                  <div>{activeCircuitMeta.description}</div>
+                  <div className="mt-1 text-cyan-300 font-semibold">
+                    Weather: Clear Skies · Rain Patches Possible
+                  </div>
                 </div>
               </div>
             </div>

@@ -74,6 +74,75 @@ export interface PaddockPavilionPlacement {
   heading: number;
 }
 
+export interface TireBarrierZone {
+  startS: number;
+  endS: number;
+  centerS: number;
+  sideSign: 1 | -1;
+}
+
+export const TIRE_BARRIER_CIRCUITS = new Set([
+  'phillips_island',
+  'lusail',
+  'mugello',
+  'assen',
+  'motegi',
+  'mandalika',
+  'sepang',
+]);
+
+export function buildTireBarrierZones(circuit: CircuitData): TireBarrierZone[] {
+  if (!TIRE_BARRIER_CIRCUITS.has(circuit.id)) {
+    return [];
+  }
+
+  // Locate up to 3 sharpest outer bends away from Pit Lane / Start-Finish straight
+  // (Straights and remaining bends keep steel Armco guardrails so tire piles appear strictly on select bends)
+  const candidates: Array<{ s: number; absCurv: number; sideSign: 1 | -1 }> = [];
+  const minS = START_LINE_S + 200;
+  const maxS = circuit.totalLength - 160;
+
+  for (let s = minS; s < maxS; s += 14) {
+    const smp = sampleTrackAtS(circuit, s);
+    const absCurv = Math.abs(smp.curvature);
+    if (absCurv >= 0.0038) {
+      const sideSign: 1 | -1 = smp.curvature >= 0 ? -1 : 1;
+      candidates.push({ s, absCurv, sideSign });
+    }
+  }
+
+  candidates.sort((a, b) => b.absCurv - a.absCurv);
+
+  const zones: TireBarrierZone[] = [];
+  for (const cand of candidates) {
+    if (zones.length >= 3) break;
+    const tooClose = zones.some((z) => Math.abs(z.centerS - cand.s) < 300);
+    if (tooClose) continue;
+    zones.push({
+      centerS: cand.s,
+      startS: cand.s - 28,
+      endS: cand.s + 28,
+      sideSign: cand.sideSign,
+    });
+  }
+
+  return zones.sort((a, b) => a.centerS - b.centerS);
+}
+
+export function isInsideTireBarrierZone(
+  zones: ReadonlyArray<TireBarrierZone>,
+  s: number,
+  sideSign: 1 | -1,
+): boolean {
+  for (let i = 0; i < zones.length; i++) {
+    const z = zones[i];
+    if (z.sideSign === sideSign && s >= z.startS && s <= z.endS) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface TracksideLayout {
   grandstands: GrandstandPlacement[];
   spectators: SpectatorSpec[];
@@ -81,6 +150,7 @@ export interface TracksideLayout {
   billboards: BillboardPlacement[];
   bridges: OverheadBridgePlacement[];
   pavilion: PaddockPavilionPlacement;
+  tireBarriers: TireBarrierZone[];
   colliders: SolidCollider[];
   t1EntryS: number;
 }
@@ -107,6 +177,36 @@ function seededRand(seedInit: number): () => number {
     s = (s * 16807) % 2147483647;
     return (s - 1) / 2147483646;
   };
+}
+
+function isObbClearOfTrack(
+  circuit: CircuitData,
+  centerX: number,
+  centerZ: number,
+  heading: number,
+  halfX: number,
+  halfZ: number,
+  minClearance: number,
+  forbidInside = true,
+): boolean {
+  const cosH = Math.cos(heading);
+  const sinH = Math.sin(heading);
+  const grid = [-1, -0.5, 0, 0.5, 1];
+  for (const u of grid) {
+    const lx = u * halfX;
+    for (const v of grid) {
+      const lz = v * halfZ;
+      const wx = centerX + lx * cosH + lz * sinH;
+      const wz = centerZ - lx * sinH + lz * cosH;
+      if (forbidInside && isInsideCircuitLoop(circuit, wx, wz)) {
+        return false;
+      }
+      if (projectToTrack(circuit, wx, wz).absOffset < minClearance) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function makeObbCollider(
@@ -149,7 +249,9 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
     return isInsideCircuitLoop(circuit, posX, posZ) ? -1 : 1;
   };
 
-  // 4 Major Grandstands ("Tribun") around the long GP circuit
+  const standClearance = TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 2.8; // >= 21.9m across entire grandstand footprint
+
+  // 4 Major Grandstands ("Tribun") around the long GP circuit, guaranteed clear of EVERY track segment
   const standDefs: Array<{
     id: string;
     s: number;
@@ -194,21 +296,70 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
     },
   ];
 
-  const grandstands: GrandstandPlacement[] = standDefs.map((def) => {
-    const smp = sampleTrackAtS(circuit, def.s);
-    const sideSign = def.forcedSide ?? pickOutsideSide(def.s, def.dist);
-    return {
-      id: def.id,
-      s: def.s,
-      x: smp.x + smp.nx * def.dist * sideSign,
-      z: smp.z + smp.nz * def.dist * sideSign,
-      heading: Math.atan2(smp.tx, smp.tz),
-      lengthZ: def.lengthZ,
-      sideSign,
-      seatColorHex: def.seatColorHex,
-      canopyColorHex: def.canopyColorHex,
-    };
-  });
+  const sSearchOffsets = [0, 32, -32, 68, -68, 108, -108, 152, -152, 200, -200, 260, -260, 320, -320];
+  const grandstands: GrandstandPlacement[] = [];
+
+  for (const def of standDefs) {
+    let placed: GrandstandPlacement | null = null;
+    const candidateLengths = def.lengthZ > 46 ? [def.lengthZ, 44] : [def.lengthZ];
+
+    for (const tryLen of candidateLengths) {
+      if (placed) break;
+      for (const sOff of sSearchOffsets) {
+        if (placed) break;
+        const candS = ((def.s + sOff) % circuit.totalLength + circuit.totalLength) % circuit.totalLength;
+        if (def.id !== 'main-pit-stand' && Math.abs(candS - (START_LINE_S - 18)) < 85) continue;
+
+        const smp = sampleTrackAtS(circuit, candS);
+        const heading = Math.atan2(smp.tx, smp.tz);
+        const cosH = Math.cos(heading);
+        const sinH = Math.sin(heading);
+        const outside = pickOutsideSide(candS, def.dist);
+        const sides: Array<1 | -1> = def.forcedSide
+          ? [def.forcedSide]
+          : [outside, (outside * -1) as 1 | -1];
+
+        for (const sideSign of sides) {
+          const dist = Math.max(def.dist, 27.0);
+          const gx = smp.x + smp.nx * dist * sideSign;
+          const gz = smp.z + smp.nz * dist * sideSign;
+          const localCenterX = -sideSign * 4.4;
+          const worldCx = gx + localCenterX * cosH;
+          const worldCz = gz - localCenterX * sinH;
+
+          if (
+            isObbClearOfTrack(
+              circuit,
+              worldCx,
+              worldCz,
+              heading,
+              7.6,
+              tryLen * 0.5 + 1.4,
+              def.id === 'main-pit-stand' ? 19.8 : standClearance,
+              def.forcedSide === undefined,
+            )
+          ) {
+            placed = {
+              id: def.id,
+              s: candS,
+              x: gx,
+              z: gz,
+              heading,
+              lengthZ: tryLen,
+              sideSign,
+              seatColorHex: def.seatColorHex,
+              canopyColorHex: def.canopyColorHex,
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    if (placed) {
+      grandstands.push(placed);
+    }
+  }
 
   // Solid colliders list for Tribuns, Pit Buildings, Tower, Hospitality Pavilion & Bridge Pillars
   const colliders: SolidCollider[] = [];
@@ -254,7 +405,13 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
   const towerCenter = pitToWorld(6.5, 28);
   colliders.push(makeObbCollider('race-control-tower', 'building', towerCenter.x, towerCenter.z, pitHeading, 3.0, 3.0));
 
-  const pavilionPos = pitToWorld(18.5, -10);
+  let pavilionPos = pitToWorld(18.5, -10);
+  if (!isObbClearOfTrack(circuit, pavilionPos.x, pavilionPos.z, pitHeading, 6.4, 18.4, 21.0, false)) {
+    const altPos = pitToWorld(15.5, 0);
+    if (isObbClearOfTrack(circuit, altPos.x, altPos.z, pitHeading, 6.4, 18.4, 20.0, false)) {
+      pavilionPos = altPos;
+    }
+  }
   const pavilion: PaddockPavilionPlacement = {
     x: pavilionPos.x,
     z: pavilionPos.z,
@@ -276,6 +433,7 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
   // Upgraded 3D Spectators & Waving Flags across Grandstands + Pit Roof VIP Terrace
   const spectators: SpectatorSpec[] = [];
   const flags: CrowdFlagSpec[] = [];
+  const spectatorSafeDist = TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 1.5;
 
   for (const gs of grandstands) {
     const cosH = Math.cos(gs.heading);
@@ -293,6 +451,7 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
 
         const worldX = gs.x + localX * cosH + localZ * sinH;
         const worldZ = gs.z - localX * sinH + localZ * cosH;
+        if (projectToTrack(circuit, worldX, worldZ).absOffset < spectatorSafeDist) continue;
         const shirtHex = SHIRT_PALETTE[Math.floor(rand() * SHIRT_PALETTE.length)];
 
         spectators.push({
@@ -374,7 +533,7 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
       const lat = railClearance + 0.55 + (k % 2) * 1.05;
       const fx = smp.x + smp.nx * lat * side;
       const fz = smp.z + smp.nz * lat * side;
-      if (projectToTrack(circuit, fx, fz, smp.s).absOffset < TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 1.3) {
+      if (projectToTrack(circuit, fx, fz).absOffset < TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 1.3) {
         continue;
       }
       const h = Math.atan2(smp.tx, smp.tz);
@@ -442,7 +601,7 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
 
     const bx = smp.x + smp.nx * boardDist * side;
     const bz = smp.z + smp.nz * boardDist * side;
-    if (projectToTrack(circuit, bx, bz, s).absOffset < TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 1.1) {
+    if (projectToTrack(circuit, bx, bz).absOffset < TRACK_HALF_WIDTH + CURB_WIDTH + GRAVEL_WIDTH + 1.1) {
       continue;
     }
 
@@ -480,6 +639,8 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
     };
   });
 
+  const tireBarriers = buildTireBarrierZones(circuit);
+
   return {
     grandstands,
     spectators,
@@ -487,6 +648,7 @@ export function buildTracksideLayout(circuit: CircuitData): TracksideLayout {
     billboards,
     bridges,
     pavilion,
+    tireBarriers,
     colliders,
     t1EntryS,
   };

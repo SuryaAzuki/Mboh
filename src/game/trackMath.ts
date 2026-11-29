@@ -1,4 +1,4 @@
-import type { CircuitId, SurfaceType } from './types';
+import type { CircuitGroupId, CircuitId, SurfaceType } from './types';
 
 export interface Vec2 {
   x: number;
@@ -25,6 +25,8 @@ export interface CircuitSpec {
   id: CircuitId;
   name: string;
   country: string;
+  group: CircuitGroupId;
+  groupLabel: string;
   difficulty: 'Medium' | 'Hard' | 'Pro';
   skyMood: 'sunny' | 'sunset' | 'overcast';
   corners: number;
@@ -32,13 +34,66 @@ export interface CircuitSpec {
   controlPoints: Vec2[];
 }
 
+export const CIRCUIT_GROUPS: ReadonlyArray<{ id: CircuitGroupId; label: string }> = [
+  { id: 'authentic', label: 'Authentic Circuit' },
+  { id: 'championship', label: 'World GP' },
+];
+
 // All circuits share a clean straight along x = 0 heading +Z (z = -240 -> +260) for start/finish & pit lane,
 // then branch into longer (3.7km - 4.8km), technically demanding loops with hairpins, chicanes, and fast sweepers.
 export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
+  phillips_island: {
+    id: 'phillips_island',
+    name: 'Phillips Island',
+    country: 'Australia',
+    group: 'authentic',
+    groupLabel: 'Authentic Circuit',
+    difficulty: 'Pro',
+    skyMood: 'sunny',
+    corners: 12,
+    description:
+      'Authentic Bass Strait coastal cliff circuit: Gardner Straight into fast Doohan Corner, sweeping Southern Loop, Miller Corner hairpin, Siberia bowl, and Lukey Heights plunge.',
+    controlPoints: [
+      { x: -245, z: 24 },   // T12 exit onto Gardner Straight (s = 0)
+      { x: -69, z: 61 },    // Gardner Straight mid (Start/Finish checkered line at s = 180)
+      { x: 107, z: 99 },    // Gardner Straight acceleration zone
+      { x: 245, z: 128 },   // End of Gardner Straight braking into T1 Doohan Corner
+      { x: 322, z: 168 },   // T1 Doohan Corner fast right sweeper
+      { x: 368, z: 265 },   // Inner-left descent toward Southern Loop
+      { x: 382, z: 378 },   // T2 Southern Loop entry flank
+      { x: 418, z: 458 },   // T2 Southern Loop bottom-left turn
+      { x: 496, z: 454 },   // T2 Southern Loop bottom-right apex
+      { x: 518, z: 365 },   // T2 Southern Loop outer climb overlooking Bass Strait
+      { x: 482, z: 235 },   // Climbing back north along outer flank
+      { x: 432, z: 118 },   // Approach toward T3 Stoner Corner
+      { x: 348, z: 42 },    // T3 Stoner Corner fast sweeping left
+      { x: 222, z: 10 },    // Approach into T4 Miller Corner hairpin
+      { x: 154, z: -14 },   // T4 Miller Corner hairpin entry
+      { x: 158, z: -62 },   // T4 Miller Corner hairpin apex
+      { x: 242, z: -72 },   // T4 Miller Corner exit toward T5
+      { x: 386, z: -64 },   // T5 approach to coastal bowl
+      { x: 422, z: -108 },  // T6 Siberia right nose overlooking Bass Strait
+      { x: 360, z: -154 },  // T6 Siberia exit heading up-left
+      { x: 215, z: -206 },  // T7 sweeping plateau
+      { x: 66, z: -226 },   // T8 Hayshed fast flowing bend
+      { x: -26, z: -326 },  // T9 Lukey Heights uphill climb
+      { x: -138, z: -396 }, // T9 Lukey Heights crest apex
+      { x: -236, z: -318 }, // Steep downhill plunge toward T10 MG
+      { x: -252, z: -242 }, // T10 MG Corner braking entry
+      { x: -292, z: -244 }, // T10 MG Corner exit climb
+      { x: -346, z: -306 }, // T11 rounded upper-left crest
+      { x: -432, z: -274 }, // T11 exit into sweeping T12
+      { x: -486, z: -172 }, // T12 long sweeping outer-left arc
+      { x: -488, z: -72 },  // T12 final corner exit curve
+      { x: -416, z: -12 },  // Gardner Straight entry tangent
+    ],
+  },
   lusail: {
     id: 'lusail',
     name: 'Lusail International Circuit',
     country: 'Qatar',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Hard',
     skyMood: 'sunset',
     corners: 20,
@@ -70,6 +125,8 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
     id: 'mugello',
     name: 'Autodromo del Mugello',
     country: 'Italy',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Pro',
     skyMood: 'sunny',
     corners: 19,
@@ -101,6 +158,8 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
     id: 'assen',
     name: 'TT Circuit Assen',
     country: 'Netherlands',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Pro',
     skyMood: 'overcast',
     corners: 22,
@@ -132,6 +191,8 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
     id: 'motegi',
     name: 'Mobility Resort Motegi',
     country: 'Japan',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Pro',
     skyMood: 'sunset',
     corners: 19,
@@ -162,6 +223,8 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
     id: 'mandalika',
     name: 'Pertamina Mandalika Circuit',
     country: 'Indonesia',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Hard',
     skyMood: 'sunny',
     corners: 21,
@@ -193,6 +256,8 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
     id: 'sepang',
     name: 'Sepang International Circuit',
     country: 'Malaysia',
+    group: 'championship',
+    groupLabel: 'World GP',
     difficulty: 'Pro',
     skyMood: 'overcast',
     corners: 20,
@@ -223,6 +288,7 @@ export const CIRCUIT_SPECS: Record<CircuitId, CircuitSpec> = {
 };
 
 export const CIRCUIT_LIST: CircuitSpec[] = [
+  CIRCUIT_SPECS.phillips_island,
   CIRCUIT_SPECS.lusail,
   CIRCUIT_SPECS.mugello,
   CIRCUIT_SPECS.assen,
@@ -230,6 +296,11 @@ export const CIRCUIT_LIST: CircuitSpec[] = [
   CIRCUIT_SPECS.mandalika,
   CIRCUIT_SPECS.sepang,
 ];
+
+export function getCircuitsByGroup(group?: CircuitGroupId): CircuitSpec[] {
+  if (!group) return CIRCUIT_LIST;
+  return CIRCUIT_LIST.filter((c) => c.group === group);
+}
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
   const t2 = t * t;

@@ -1,6 +1,7 @@
 import React from 'react';
 import { CAREER_CHAMPIONSHIPS, type CareerProgress } from '../game/career';
 import { buildPostRaceCommentary } from '../game/commentary';
+import { CIRCUIT_SPECS } from '../game/trackMath';
 import {
   BIKE_CLASSES,
   type BikeClassId,
@@ -98,7 +99,9 @@ export const PodiumCeremonyOverlay: React.FC<PodiumCeremonyOverlayProps> = ({
   onPlayAgain,
 }) => {
   const podium = results.slice(0, 3);
+  const winnerEntry = podium[0] ?? results[0];
   const playerEntry = results.find((r) => r.isPlayer) ?? results[0];
+  const circuitName = CIRCUIT_SPECS[circuitId]?.name ?? circuitId;
   const postCommentary = buildPostRaceCommentary({
     circuitId,
     bikeClass,
@@ -126,15 +129,24 @@ export const PodiumCeremonyOverlay: React.FC<PodiumCeremonyOverlayProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <div className="text-[10px] font-black uppercase tracking-[0.2em] text-amber-400">
-                Podium Ceremony · Parc Fermé
+                {circuitName} · Winner
               </div>
-              <h2 className="text-lg sm:text-xl font-black italic uppercase text-white leading-tight font-display">
-                {playerEntry?.rank === 1
-                  ? 'Grand Prix Victory!'
-                  : playerEntry && playerEntry.rank <= 3
-                  ? `Podium Finish · P${playerEntry.rank}!`
-                  : `Finished P${playerEntry?.rank ?? 1}`}
-              </h2>
+              <div className="flex items-center gap-2.5 mt-0.5">
+                {winnerEntry && (
+                  <NationalFlag code={winnerEntry.livery.nationality} size="md" />
+                )}
+                <h2
+                  data-testid="podium-winner-title"
+                  className="text-lg sm:text-xl font-black italic uppercase text-white leading-tight font-display"
+                >
+                  {winnerEntry?.name ?? 'Circuit Winner'}
+                </h2>
+                {playerEntry && !playerEntry.isPlayer ? null : playerEntry && playerEntry.rank > 1 ? (
+                  <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-black uppercase text-slate-300">
+                    You P{playerEntry.rank}
+                  </span>
+                ) : null}
+              </div>
             </div>
 
             {careerOutcome && (

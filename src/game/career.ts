@@ -57,7 +57,7 @@ const REAL_CALENDAR_SCHEDULE: RealCalendarStop[] = [
   { dateLabel: 'Sep 14', grandPrixName: 'GP of San Marino', circuitName: 'Misano World Circuit', country: 'Italy', circuitId: 'mandalika', skyMood: 'sunset' },
   { dateLabel: 'Sep 28', grandPrixName: 'GP of Japan', circuitName: 'Mobility Resort Motegi', country: 'Japan', circuitId: 'motegi', skyMood: 'sunset' },
   { dateLabel: 'Oct 05', grandPrixName: 'GP of Indonesia', circuitName: 'Pertamina Mandalika Circuit', country: 'Indonesia', circuitId: 'mandalika', skyMood: 'sunny' },
-  { dateLabel: 'Oct 19', grandPrixName: 'GP of Australia', circuitName: 'Phillip Island', country: 'Australia', circuitId: 'assen', skyMood: 'overcast' },
+  { dateLabel: 'Oct 19', grandPrixName: 'GP of Australia', circuitName: 'Phillips Island', country: 'Australia', circuitId: 'phillips_island', skyMood: 'sunny' },
   { dateLabel: 'Oct 26', grandPrixName: 'GP of Malaysia', circuitName: 'Sepang International Circuit', country: 'Malaysia', circuitId: 'sepang', skyMood: 'overcast' },
   { dateLabel: 'Nov 09', grandPrixName: 'GP of Portugal', circuitName: 'Autodromo do Algarve', country: 'Portugal', circuitId: 'mugello', skyMood: 'sunset' },
   { dateLabel: 'Nov 16', grandPrixName: 'GP of Valencia', circuitName: 'Circuit Ricardo Tormo', country: 'Spain', circuitId: 'lusail', skyMood: 'sunset' },
@@ -100,6 +100,7 @@ export const CAREER_CHAMPIONSHIPS: Record<BikeClassId, CareerChampionship> = {
 
 export interface CareerProgress {
   activeClass: BikeClassId;
+  lockedRiderId: string | null;
   unlockedClasses: BikeClassId[];
   currentRoundIndex: number; // 0-based index into 20-round calendar
   qualifyingGridPos: number | null; // 1-based earned starting slot for current round
@@ -140,6 +141,7 @@ export const POINTS_BY_RANK = [25, 20, 16, 13, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
 export function createDefaultCareerProgress(): CareerProgress {
   return {
     activeClass: 'moto3',
+    lockedRiderId: null,
     unlockedClasses: ['moto3'],
     currentRoundIndex: 0,
     qualifyingGridPos: null,
@@ -165,9 +167,19 @@ export function loadCareerProgress(): CareerProgress {
     if (!parsed.activeClass || !Array.isArray(parsed.unlockedClasses)) {
       return createDefaultCareerProgress();
     }
+    const base = createDefaultCareerProgress();
+    const roster = getClassLiveries(parsed.activeClass);
+    const hasProgress = (parsed.racesCompleted ?? 0) > 0 || Boolean(parsed.qualifyingGridPos);
+    const lockedRiderId =
+      typeof parsed.lockedRiderId === 'string' && roster.some((r) => r.id === parsed.lockedRiderId)
+        ? parsed.lockedRiderId
+        : hasProgress
+        ? roster[0]?.id ?? null
+        : null;
     return {
-      ...createDefaultCareerProgress(),
+      ...base,
       ...parsed,
+      lockedRiderId,
       seasonStandings: parsed.seasonStandings ?? {},
     };
   } catch {
@@ -188,6 +200,31 @@ export function resetCareerProgress(): CareerProgress {
   const fresh = createDefaultCareerProgress();
   saveCareerProgress(fresh);
   return fresh;
+}
+
+export function getCareerSelectedLivery(progress: CareerProgress): TeamLivery {
+  const roster = getClassLiveries(progress.activeClass);
+  if (progress.lockedRiderId) {
+    const found = roster.find((r) => r.id === progress.lockedRiderId);
+    if (found) return found;
+  }
+  return roster[0];
+}
+
+export function selectCareerRider(progress: CareerProgress, liveryId: string): CareerProgress {
+  // Once a rider has been chosen in Career Mode, do not allow changing until Career is reset
+  if (progress.lockedRiderId !== null) {
+    return progress;
+  }
+  const roster = getClassLiveries(progress.activeClass);
+  const chosen = roster.find((r) => r.id === liveryId);
+  if (!chosen) {
+    return progress;
+  }
+  return {
+    ...progress,
+    lockedRiderId: chosen.id,
+  };
 }
 
 export function getPointsForRank(rank: number): number {
@@ -353,9 +390,17 @@ export function applyCareerRaceOutcome(
     finalStandingsMap = {};
   }
 
+    let nextLockedRiderId = current.lockedRiderId ?? chosenPlayerLiv.id;
+  if (isLastRound && promotedTo) {
+    const oldIdx = Math.max(0, roster.findIndex((r) => r.id === nextLockedRiderId));
+    const newRoster = getClassLiveries(nextClass);
+    nextLockedRiderId = (newRoster[oldIdx] ?? newRoster[0])?.id ?? null;
+  }
+
   return {
     updated: {
       activeClass: nextClass,
+      lockedRiderId: nextLockedRiderId,
       unlockedClasses: Array.from(unlocked),
       currentRoundIndex: nextRoundIndex,
       qualifyingGridPos: null,

@@ -19,6 +19,8 @@ const NATIONAL_FLAG_PALETTES: Record<NationalityCode, [string, string, string]> 
   TR: ['#dc2626', '#f8fafc', '#dc2626'],
   CO: ['#facc15', '#1d4ed8', '#dc2626'],
   ID: ['#dc2626', '#dc2626', '#f8fafc'],
+  QA: ['#f8fafc', '#8a1538', '#8a1538'],
+  MY: ['#1e3a8a', '#dc2626', '#f8fafc'],
 };
 
 export interface BikeLiveryTextures {
@@ -150,7 +152,7 @@ export function getBikeLiveryTextures(livery: TeamLivery): BikeLiveryTextures {
   sctx.fillText(livery.shortCode, 40, 56);
 
   // Sponsor micro-badges along lower carbon bellypan
-  const badges = ['APEX OIL', 'VORTEX', 'BREMBO', 'KERS 4T'];
+  const badges = ['STICK OIL', 'VORTEX', 'BREMBO', 'KERS 4T'];
   badges.forEach((label, idx) => {
     const bx = 36 + idx * 116;
     const by = 212 - idx * 14;
@@ -426,8 +428,418 @@ export interface ProceduralTextures {
   brakeBoard100Map: THREE.CanvasTexture;
   brakeBoard50Map: THREE.CanvasTexture;
   wetPuddleMap: THREE.CanvasTexture;
+  oceanMap: THREE.CanvasTexture;
+  runoffApronMap: THREE.CanvasTexture;
   billboardMaps: THREE.CanvasTexture[];
+  updateAdboards: (timeSec: number) => void;
   dispose: () => void;
+}
+
+export type AdboardArtworkId =
+  | 'stickgp'
+  | 'adidas'
+  | 'vortex'
+  | 'brembo'
+  | 'volt'
+  | 'akrapovic'
+  | 'motocrono'
+  | 'michelin'
+  | 'stickoil'
+  | 'oakley';
+
+export interface AdboardBrandDef {
+  bg: string;
+  fg: string;
+  accent: string;
+  mainText: string;
+  subText: string;
+  artwork?: AdboardArtworkId;
+}
+
+export const ADBOARD_PAIRS: ReadonlyArray<[AdboardBrandDef, AdboardBrandDef]> = [
+  [
+    {
+      bg: '#0f172a',
+      fg: '#f8fafc',
+      accent: '#dc2626',
+      mainText: 'STICK GP',
+      subText: 'WORLD CHAMPIONSHIP',
+      artwork: 'stickgp',
+    },
+    {
+      bg: '#0b0f17',
+      fg: '#ffffff',
+      accent: '#38bdf8',
+      mainText: 'adidas',
+      subText: 'OFFICIAL TRACK PARTNER',
+      artwork: 'adidas',
+    },
+  ],
+  [
+    {
+      bg: '#18181b',
+      fg: '#facc15',
+      accent: '#ef4444',
+      mainText: 'VORTEX TIRES',
+      subText: 'ULTRA COMPOUND GRIP',
+      artwork: 'vortex',
+    },
+    {
+      bg: '#7f1d1d',
+      fg: '#ffffff',
+      accent: '#f8fafc',
+      mainText: 'BREMBO',
+      subText: 'CARBON BRAKE SYSTEMS',
+      artwork: 'brembo',
+    },
+  ],
+  [
+    {
+      bg: '#0c192c',
+      fg: '#f8fafc',
+      accent: '#06b6d4',
+      mainText: 'VOLT KERS',
+      subText: 'HYBRID BOOST SYSTEMS',
+      artwork: 'volt',
+    },
+    {
+      bg: '#111827',
+      fg: '#fbbf24',
+      accent: '#dc2626',
+      mainText: 'AKRAPOVIC',
+      subText: 'TITANIUM EXHAUST GP',
+      artwork: 'akrapovic',
+    },
+  ],
+  [
+    {
+      bg: '#f8fafc',
+      fg: '#0f172a',
+      accent: '#16a34a',
+      mainText: 'MOTOCRONO',
+      subText: 'OFFICIAL RACE TIMING',
+      artwork: 'motocrono',
+    },
+    {
+      bg: '#1d4ed8',
+      fg: '#ffffff',
+      accent: '#facc15',
+      mainText: 'MICHELIN GP',
+      subText: 'MOTO RACING SLICKS',
+      artwork: 'michelin',
+    },
+  ],
+  [
+    {
+      bg: '#1e1b4b',
+      fg: '#f8fafc',
+      accent: '#f97316',
+      mainText: 'STICK OIL',
+      subText: 'RACING 4T SYNTHETIC',
+      artwork: 'stickoil',
+    },
+    {
+      bg: '#090d14',
+      fg: '#f8fafc',
+      accent: '#f43f5e',
+      mainText: 'OAKLEY',
+      subText: 'FACTORY PADDOCK EYEWEAR',
+      artwork: 'oakley',
+    },
+  ],
+];
+
+export const ADBOARD_CYCLE_SEC = 3.0;
+const ADBOARD_TRANSITION_SEC = 0.45;
+
+export function getAdboardCycleState(
+  brandIndex: number,
+  timeSec: number,
+): {
+  pairIndex: number;
+  current: AdboardBrandDef;
+  next: AdboardBrandDef;
+  transitionProgress: number;
+  quantizedKey: string;
+} {
+  const pairIdx = ((brandIndex % ADBOARD_PAIRS.length) + ADBOARD_PAIRS.length) % ADBOARD_PAIRS.length;
+  const pair = ADBOARD_PAIRS[pairIdx];
+  const safeTime = Math.max(0, timeSec);
+  const slotStep = Math.floor(safeTime / ADBOARD_CYCLE_SEC);
+  const localElapsed = safeTime - slotStep * ADBOARD_CYCLE_SEC;
+  const activeIdx = slotStep % 2;
+  const nextIdx = (activeIdx + 1) % 2;
+  const current = pair[activeIdx];
+  const next = pair[nextIdx];
+
+  const transitionStart = ADBOARD_CYCLE_SEC - ADBOARD_TRANSITION_SEC;
+  const rawProgress =
+    localElapsed > transitionStart
+      ? (localElapsed - transitionStart) / ADBOARD_TRANSITION_SEC
+      : 0;
+  const clamped = Math.max(0, Math.min(1, rawProgress));
+  // Smooth ease-in-out cubic wipe
+  const transitionProgress =
+    clamped <= 0 ? 0 : clamped * clamped * (3 - 2 * clamped);
+  const qStep = Math.round(transitionProgress * 12);
+  return {
+    pairIndex: pairIdx,
+    current,
+    next,
+    transitionProgress,
+    quantizedKey: `${activeIdx}:${qStep}`,
+  };
+}
+
+export function drawAdboardArtwork(
+  ctx: CanvasRenderingContext2D,
+  artwork: AdboardArtworkId,
+  cx: number,
+  cy: number,
+  size: number,
+  def: AdboardBrandDef,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const r = size * 0.45;
+
+  // Emblem backing badge
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 1.06, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = def.accent;
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  switch (artwork) {
+    case 'stickgp': {
+      // Racing superbike silhouette + checkered flag motif
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 5; col++) {
+          ctx.fillStyle = (row + col) % 2 === 0 ? '#ffffff' : '#111827';
+          ctx.fillRect(-r * 0.65 + col * (r * 0.26), -r * 0.62 + row * (r * 0.2), r * 0.24, r * 0.18);
+        }
+      }
+      // Superbike wheels + fairing silhouette
+      ctx.fillStyle = def.accent;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.45, r * 0.35);
+      ctx.lineTo(-r * 0.1, -r * 0.05);
+      ctx.lineTo(r * 0.55, r * 0.1);
+      ctx.lineTo(r * 0.35, r * 0.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(-r * 0.4, r * 0.44, r * 0.22, 0, Math.PI * 2);
+      ctx.arc(r * 0.42, r * 0.44, r * 0.22, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+    case 'adidas': {
+      // 3 iconic ascending slanted bars
+      ctx.fillStyle = '#ffffff';
+      for (let i = 0; i < 3; i++) {
+        ctx.save();
+        ctx.translate(-r * 0.4 + i * r * 0.32, r * 0.42);
+        ctx.rotate(-0.42);
+        const barH = r * (0.58 + i * 0.34);
+        ctx.fillRect(0, -barH, r * 0.22, barH);
+        ctx.restore();
+      }
+      break;
+    }
+    case 'vortex': {
+      // Racing tire tread wheel + spinning spoke arcs
+      ctx.fillStyle = '#090d14';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.84, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = def.accent;
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 3;
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(Math.cos(a) * r * 0.52, Math.sin(a) * r * 0.52);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'brembo': {
+      // Slotted carbon brake rotor + bright red 6-piston caliper
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#1e293b';
+      for (let k = 0; k < 8; k++) {
+        const a = (k * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.85, -0.8, 0.9);
+      ctx.arc(0, 0, r * 0.38, 0.9, -0.8, true);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'volt': {
+      // Hybrid high-voltage lightning bolt
+      ctx.fillStyle = '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.14, -r * 0.78);
+      ctx.lineTo(-r * 0.38, r * 0.08);
+      ctx.lineTo(0, r * 0.08);
+      ctx.lineTo(-r * 0.18, r * 0.78);
+      ctx.lineTo(r * 0.42, -r * 0.08);
+      ctx.lineTo(r * 0.04, -r * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'akrapovic': {
+      // Twin titanium exhaust pipes + flame tip
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(-r * 0.65, -r * 0.42, r * 0.95, r * 0.32);
+      ctx.fillRect(-r * 0.65, r * 0.08, r * 0.95, r * 0.32);
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.32, -r * 0.42);
+      ctx.lineTo(r * 0.78, -r * 0.26);
+      ctx.lineTo(r * 0.32, -r * 0.1);
+      ctx.fill();
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.32, r * 0.08);
+      ctx.lineTo(r * 0.78, r * 0.24);
+      ctx.lineTo(r * 0.32, r * 0.4);
+      ctx.fill();
+      break;
+    }
+    case 'motocrono': {
+      // Pit-lane racing stopwatch dial
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, r * 0.06, r * 0.68, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#16a34a';
+      ctx.fillRect(-r * 0.14, -r * 0.78, r * 0.28, r * 0.16);
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, r * 0.06);
+      ctx.lineTo(r * 0.42, -r * 0.28);
+      ctx.stroke();
+      break;
+    }
+    case 'michelin': {
+      // Twin racing tires + golden wing chevron
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.7, -r * 0.35);
+      ctx.lineTo(r * 0.68, -r * 0.55);
+      ctx.lineTo(r * 0.25, 0);
+      ctx.lineTo(r * 0.68, r * 0.52);
+      ctx.lineTo(-r * 0.7, r * 0.32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(-r * 0.1, 0, r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'stickoil': {
+      // Motor oil bottle + golden racing oil droplet
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(-r * 0.42, -r * 0.42, r * 0.72, r * 0.92);
+      ctx.fillRect(-r * 0.26, -r * 0.66, r * 0.36, r * 0.24);
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(r * 0.44, -r * 0.15);
+      ctx.quadraticCurveTo(r * 0.72, r * 0.28, r * 0.44, r * 0.46);
+      ctx.quadraticCurveTo(r * 0.16, r * 0.28, r * 0.44, -r * 0.15);
+      ctx.fill();
+      break;
+    }
+    case 'oakley':
+    default: {
+      // Sleek curved iridium racing visor goggle icon
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.78, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = def.bg;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.54, r * 0.19, 0, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawBoardFace(
+  ctx: CanvasRenderingContext2D,
+  def: AdboardBrandDef,
+  w: number,
+  h: number,
+  offsetY = 0,
+): void {
+  ctx.save();
+  ctx.translate(0, offsetY);
+  ctx.fillStyle = def.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Dynamic diagonal motorsport speed sheen across background
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  for (let sx = -40; sx < w; sx += 76) {
+    ctx.beginPath();
+    ctx.moveTo(sx, h);
+    ctx.lineTo(sx + 28, 0);
+    ctx.lineTo(sx + 52, 0);
+    ctx.lineTo(sx + 24, h);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = def.accent;
+  ctx.fillRect(0, 0, 16, h);
+  ctx.fillRect(w - 16, 0, 16, h);
+
+  if (def.artwork) {
+    drawAdboardArtwork(ctx, def.artwork, 78, h * 0.5, h * 0.82, def);
+  }
+
+  const textCenterX = def.artwork ? w * 0.61 : w * 0.5;
+  const maxTextW = def.artwork ? w * 0.66 : w * 0.88;
+
+  ctx.fillStyle = def.fg;
+  ctx.font = `900 italic ${Math.round(h * 0.41)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(def.mainText, textCenterX, def.subText ? h * 0.42 : h * 0.52, maxTextW);
+
+  if (def.subText) {
+    ctx.fillStyle = def.accent;
+    ctx.font = `700 ${Math.round(h * 0.18)}px system-ui, sans-serif`;
+    ctx.fillText(def.subText, textCenterX, h * 0.77, maxTextW);
+  }
+  ctx.restore();
 }
 
 function makeTextBoardTexture(
@@ -439,29 +851,13 @@ function makeTextBoardTexture(
   w = 512,
   h = 128,
   aniso = 4,
+  artwork?: AdboardArtworkId,
 ): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.fillStyle = accent;
-  ctx.fillRect(0, 0, 18, h);
-  ctx.fillRect(w - 18, 0, 18, h);
-
-  ctx.fillStyle = fg;
-  ctx.font = `900 italic ${Math.round(h * 0.44)}px system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(mainText, w / 2, subText ? h * 0.42 : h * 0.52);
-
-  if (subText) {
-    ctx.fillStyle = accent;
-    ctx.font = `700 ${Math.round(h * 0.18)}px system-ui, sans-serif`;
-    ctx.fillText(subText, w / 2, h * 0.77);
-  }
+  drawBoardFace(ctx, { bg, fg, accent, mainText, subText, artwork }, w, h, 0);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -542,16 +938,21 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   curbMap.wrapT = THREE.RepeatWrapping;
   curbMap.anisotropy = aniso;
 
-  // 3. Grass infield / outfield texture
+  // 3. Vibrant mowed racing-circuit emerald grass texture
   const grassCanvas = document.createElement('canvas');
   grassCanvas.width = 256;
   grassCanvas.height = 256;
   const gctx = grassCanvas.getContext('2d')!;
-  gctx.fillStyle = '#2d5a27';
+  gctx.fillStyle = '#2e6b2c';
   gctx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 3600; i++) {
-    const g = 74 + Math.floor(Math.random() * 44);
-    gctx.fillStyle = `rgb(${Math.floor(g * 0.44)},${g},${Math.floor(g * 0.36)})`;
+  // Subtle stadium turf mowing bands
+  gctx.fillStyle = '#367c33';
+  for (let stripe = 0; stripe < 256; stripe += 64) {
+    gctx.fillRect(0, stripe, 256, 32);
+  }
+  for (let i = 0; i < 4200; i++) {
+    const g = 86 + Math.floor(Math.random() * 52);
+    gctx.fillStyle = `rgb(${Math.floor(g * 0.4)},${g},${Math.floor(g * 0.34)})`;
     gctx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
   }
   const grassMap = new THREE.CanvasTexture(grassCanvas);
@@ -642,7 +1043,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     '#0f172a',
     '#f8fafc',
     '#dc2626',
-    'APEX GP',
+    'STICK GP',
     'FIM WORLD CHAMPIONSHIP CIRCUIT',
     512,
     128,
@@ -652,7 +1053,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     '#1e293b',
     '#f8fafc',
     '#f59e0b',
-    'APEX RACING // MOTO3 · MOTO2 · MOTOGP',
+    'STICK RACING // MOTO3 · MOTO2 · MOTOGP',
     '',
     512,
     96,
@@ -662,13 +1063,45 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const brakeBoard100Map = makeTextBoardTexture('#f8fafc', '#0f172a', '#dc2626', '100', 'M', 128, 128, aniso);
   const brakeBoard50Map = makeTextBoardTexture('#f8fafc', '#0f172a', '#dc2626', '50', 'M', 128, 128, aniso);
 
-  const billboardMaps: THREE.CanvasTexture[] = [
-    makeTextBoardTexture('#0f172a', '#f8fafc', '#dc2626', 'APEX GP', 'WORLD CHAMPIONSHIP', 512, 128, aniso),
-    makeTextBoardTexture('#18181b', '#facc15', '#ef4444', 'VORTEX TIRES', 'ULTRA COMPOUND GRIP', 512, 128, aniso),
-    makeTextBoardTexture('#0c192c', '#f8fafc', '#06b6d4', 'VOLT KERS', 'HYBRID BOOST SYSTEMS', 512, 128, aniso),
-    makeTextBoardTexture('#f8fafc', '#0f172a', '#16a34a', 'MOTOCRONO', 'OFFICIAL RACE TIMING', 512, 128, aniso),
-    makeTextBoardTexture('#1e1b4b', '#f8fafc', '#f97316', 'APEX OIL', 'RACING 4T SYNTHETIC', 512, 128, aniso),
-  ];
+  interface AdboardChannel {
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    tex: THREE.CanvasTexture;
+    lastKey: string;
+  }
+
+  const adboardChannels: AdboardChannel[] = ADBOARD_PAIRS.map((pair) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    drawBoardFace(ctx, pair[0], 512, 128, 0);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = aniso;
+    return { canvas, ctx, tex, lastKey: '0:0' };
+  });
+  const billboardMaps: THREE.CanvasTexture[] = adboardChannels.map((ch) => ch.tex);
+
+  const updateAdboards = (timeSec: number) => {
+    for (let i = 0; i < adboardChannels.length; i++) {
+      const ch = adboardChannels[i];
+      const state = getAdboardCycleState(i, timeSec);
+      if (state.quantizedKey === ch.lastKey) continue;
+      ch.lastKey = state.quantizedKey;
+      const { ctx, canvas, tex } = ch;
+      const w = canvas.width;
+      const h = canvas.height;
+      if (state.transitionProgress <= 0) {
+        drawBoardFace(ctx, state.current, w, h, 0);
+      } else {
+        const shift = state.transitionProgress * h;
+        drawBoardFace(ctx, state.current, w, h, -shift);
+        drawBoardFace(ctx, state.next, w, h, h - shift);
+      }
+      tex.needsUpdate = true;
+    }
+  };
 
   // 8. Radial wet asphalt puddle texture with glistening blue-slate water sheen
   const pudCanvas = document.createElement('canvas');
@@ -690,6 +1123,58 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const wetPuddleMap = new THREE.CanvasTexture(pudCanvas);
   wetPuddleMap.colorSpace = THREE.SRGBColorSpace;
 
+  // 9. Coastal Ocean / Bass Strait turquoise-cobalt water surface texture
+  const oceanCanvas = document.createElement('canvas');
+  oceanCanvas.width = 256;
+  oceanCanvas.height = 256;
+  const octx = oceanCanvas.getContext('2d')!;
+  const oGrad = octx.createLinearGradient(0, 0, 256, 256);
+  oGrad.addColorStop(0, '#0284c7');
+  oGrad.addColorStop(0.5, '#0369a1');
+  oGrad.addColorStop(1, '#0c4a6e');
+  octx.fillStyle = oGrad;
+  octx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 420; i++) {
+    const wx = Math.random() * 256;
+    const wy = Math.random() * 256;
+    const ww = 10 + Math.random() * 26;
+    octx.fillStyle = i % 3 === 0 ? 'rgba(186,230,253,0.22)' : 'rgba(56,189,248,0.16)';
+    octx.fillRect(wx, wy, ww, 2);
+  }
+  const oceanMap = new THREE.CanvasTexture(oceanCanvas);
+  oceanMap.colorSpace = THREE.SRGBColorSpace;
+  oceanMap.wrapS = THREE.RepeatWrapping;
+  oceanMap.wrapT = THREE.RepeatWrapping;
+  oceanMap.repeat.set(42, 42);
+  oceanMap.anisotropy = aniso;
+
+  // 10. Vibrant Painted Circuit Corner Runoff Apron (FIM Blue & White / Red Safety Stripes)
+  const apronCanvas = document.createElement('canvas');
+  apronCanvas.width = 128;
+  apronCanvas.height = 256;
+  const apCtx = apronCanvas.getContext('2d')!;
+  apCtx.fillStyle = '#0284c7';
+  apCtx.fillRect(0, 0, 128, 256);
+  apCtx.fillStyle = '#38bdf8';
+  for (let y = 0; y < 256; y += 32) {
+    apCtx.beginPath();
+    apCtx.moveTo(0, y);
+    apCtx.lineTo(128, y + 18);
+    apCtx.lineTo(128, y + 30);
+    apCtx.lineTo(0, y + 12);
+    apCtx.closePath();
+    apCtx.fill();
+  }
+  apCtx.fillStyle = '#f8fafc';
+  apCtx.fillRect(0, 0, 8, 256);
+  apCtx.fillStyle = '#e11d48';
+  apCtx.fillRect(118, 0, 10, 256);
+  const runoffApronMap = new THREE.CanvasTexture(apronCanvas);
+  runoffApronMap.colorSpace = THREE.SRGBColorSpace;
+  runoffApronMap.wrapS = THREE.RepeatWrapping;
+  runoffApronMap.wrapT = THREE.RepeatWrapping;
+  runoffApronMap.anisotropy = aniso;
+
   return {
     asphaltMap,
     asphaltBump,
@@ -705,7 +1190,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     brakeBoard100Map,
     brakeBoard50Map,
     wetPuddleMap,
+    oceanMap,
+    runoffApronMap,
     billboardMaps,
+    updateAdboards,
     dispose: () => {
       asphaltMap.dispose();
       asphaltBump.dispose();
@@ -721,6 +1209,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       brakeBoard100Map.dispose();
       brakeBoard50Map.dispose();
       wetPuddleMap.dispose();
+      oceanMap.dispose();
+      runoffApronMap.dispose();
       billboardMaps.forEach((b) => b.dispose());
     },
   };

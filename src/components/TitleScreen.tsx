@@ -35,7 +35,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </svg>
             <div>
               <h1 className="text-3xl sm:text-4xl font-black italic tracking-tight text-white leading-none hud-stroke">
-                APEX GP
+                STICK GP
               </h1>
               <p className="text-[11px] font-bold tracking-[0.18em] uppercase text-amber-300 hud-stroke mt-1">
                 Moto3 · Moto2 · MotoGP

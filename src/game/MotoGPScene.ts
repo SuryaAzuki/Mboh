@@ -10,10 +10,14 @@ import {
   type PodiumWinnerSlot,
 } from './podiumMesh';
 import {
+  clampChaseCamHeight,
+  clampChaseCamZoom,
   clampSteeringSensitivity,
   computeAiInput,
   computeSteerInputStep,
   createInitialBikeState,
+  DEFAULT_CHASE_CAM_HEIGHT,
+  DEFAULT_CHASE_CAM_ZOOM,
   DEFAULT_STEERING_SENSITIVITY,
   normalizeAngle,
   resetBikeToTrack,
@@ -123,7 +127,10 @@ export class MotoGPScene {
   private hemiLight!: THREE.HemisphereLight;
 
   private preRaceTimer = 0;
-  private preRaceDuration = 3.0;
+  private preRaceDuration = 10.5;
+  private preRaceHolding = false;
+  private preRaceHoldElapsed = 0;
+  private postRaceCommentaryActive = false;
   private countdownTimer = 3.2;
   private lastCountdownStage = 4;
   private raceElapsedMs = 0;
@@ -139,10 +146,12 @@ export class MotoGPScene {
   private wasBoosting = false;
   private prevLocalRank = 1;
 
-  // Input state
+  // Input & camera settings state
   private keys = new Set<string>();
   private touchInput: RiderInput = { throttle: 0, brake: 0, steer: 0, boost: false };
   private steeringSensitivity = DEFAULT_STEERING_SENSITIVITY;
+  private chaseCamHeight = DEFAULT_CHASE_CAM_HEIGHT;
+  private chaseCamZoom = DEFAULT_CHASE_CAM_ZOOM;
   private smoothedSteer = 0;
 
   // Pooled InstancedMesh particles (smoke, gravel, sparks, water spray)
@@ -189,7 +198,7 @@ export class MotoGPScene {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.14;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -379,6 +388,18 @@ export class MotoGPScene {
     return this.steeringSensitivity;
   }
 
+  public setChaseCameraSettings(height: number, zoom: number): void {
+    this.chaseCamHeight = clampChaseCamHeight(height);
+    this.chaseCamZoom = clampChaseCamZoom(zoom);
+  }
+
+  public getChaseCameraSettings(): { height: number; zoom: number } {
+    return {
+      height: this.chaseCamHeight,
+      zoom: this.chaseCamZoom,
+    };
+  }
+
   public setTouchInput(partial: Partial<RiderInput>): void {
     Object.assign(this.touchInput, partial);
   }
@@ -389,15 +410,33 @@ export class MotoGPScene {
     this.smoothedSteer = 0;
   }
 
+  public setPreRaceDuration(seconds: number): void {
+    const safeSec = Math.max(4.0, Math.min(35.0, seconds));
+    this.preRaceDuration = safeSec;
+    if (this.preRaceHolding) {
+      this.preRaceTimer = Math.max(0.2, safeSec - this.preRaceHoldElapsed);
+    }
+  }
+
+  public setPostRaceCommentaryActive(active: boolean): void {
+    this.postRaceCommentaryActive = active;
+  }
+
   public skipPreRace(): void {
-    if (this.gameState !== 'playing' || this.preRaceTimer <= 0) return;
+    if (this.gameState !== 'playing' || (!this.preRaceHolding && this.preRaceTimer <= 0)) return;
     this.preRaceTimer = 0;
+    this.preRaceHolding = false;
+    this.audio.setBgmMode('race');
     const localBike = this.bikes.find((b) => b.id === this.localBikeId) ?? this.bikes[0];
     if (localBike) {
       const fwdX = Math.sin(localBike.heading);
       const fwdZ = Math.cos(localBike.heading);
       this.camera.up.set(0, 1, 0);
-      this.camera.position.set(localBike.x - fwdX * 4.2, 1.82, localBike.z - fwdZ * 4.2);
+      this.camera.position.set(
+        localBike.x - fwdX * this.chaseCamZoom,
+        this.chaseCamHeight,
+        localBike.z - fwdZ * this.chaseCamZoom,
+      );
       this.camera.lookAt(localBike.x + fwdX * 14, 1.05, localBike.z + fwdZ * 14);
     }
     this.emitHudSnapshot(performance.now(), Math.ceil(this.countdownTimer), false, true);
@@ -417,7 +456,11 @@ export class MotoGPScene {
     const fwdX = Math.sin(localBike.heading);
     const fwdZ = Math.cos(localBike.heading);
     this.camera.up.set(0, 1, 0);
-    this.camera.position.set(localBike.x - fwdX * 4.2, 1.82, localBike.z - fwdZ * 4.2);
+    this.camera.position.set(
+      localBike.x - fwdX * this.chaseCamZoom,
+      this.chaseCamHeight,
+      localBike.z - fwdZ * this.chaseCamZoom,
+    );
     this.camera.lookAt(localBike.x + fwdX * 14, 1.05, localBike.z + fwdZ * 14);
   }
 
@@ -442,7 +485,7 @@ export class MotoGPScene {
     } else if (state === 'playing') {
       this.clearPodiumStage();
       this.audio.unlock();
-      this.audio.setBgmMode('race');
+      this.audio.setBgmMode(this.preRaceHolding || this.preRaceTimer > 0 ? 'title' : 'race');
     } else {
       this.audio.silenceEngine();
       this.audio.setBgmMode('off');
@@ -507,7 +550,7 @@ export class MotoGPScene {
   public startRace(config: RaceStartConfig): void {
     this.clearPodiumStage();
     this.audio.unlock();
-    this.audio.setBgmMode('race');
+    this.audio.setBgmMode('title');
     if (config.circuitId) {
       this.setCircuit(config.circuitId);
     }
@@ -517,8 +560,12 @@ export class MotoGPScene {
     this.rainLines.visible = false;
     this.setupGrid(config);
     this.gameState = 'playing';
-    this.preRaceDuration = config.sessionType === 'qualifying' ? 7.5 : 11.5;
+    this.postRaceCommentaryActive = false;
+    const gridPages = Math.max(1, Math.ceil(config.participants.length / 6));
+    this.preRaceDuration = config.sessionType === 'qualifying' ? 9.0 : Math.max(12.5, gridPages * 3.8);
     this.preRaceTimer = this.preRaceDuration;
+    this.preRaceHolding = true;
+    this.preRaceHoldElapsed = 0;
     this.countdownTimer = config.sessionType === 'qualifying' ? 1.6 : 2.4;
     this.lastCountdownStage = 4;
     this.raceElapsedMs = 0;
@@ -716,16 +763,16 @@ export class MotoGPScene {
     rig.frontWheel.rotation.x = bike.wheelSpin;
     rig.rearWheel.rotation.x = bike.wheelSpin;
 
-    // Tip & slide bike fairing on crash
+    // Tip, bounce, and slide bike chassis on low-side vs high-side crash
     if (bike.crashed) {
-      rig.leanGroup.position.y = -0.16;
+      rig.leanGroup.position.y = -0.16 + bike.bikeBounceY;
       rig.leanGroup.rotation.y = bike.crashSlideYaw;
     } else {
       rig.leanGroup.position.y = 0;
       rig.leanGroup.rotation.y = 0;
     }
 
-    // Detailed articulated rider pose animation (hang-off, knee drop, aero tuck, braking, pre-race idle, hands on bars, feet animation)
+    // Detailed articulated rider pose & independent crash fall / ragdoll simulation
     const riderSeed = bike.livery.number * 0.37;
     animateBikeRiderPose(rig, {
       speed: bike.speed,
@@ -735,6 +782,11 @@ export class MotoGPScene {
       brake: brakeAmount,
       isBoosting: bike.isBoosting,
       crashed: bike.crashed,
+      crashType: bike.crashType,
+      crashAge: bike.crashAge,
+      crashDirSign: bike.crashDirSign,
+      riderCrashPos: { x: bike.riderCrashX, y: bike.riderCrashY, z: bike.riderCrashZ },
+      riderCrashSpin: { x: bike.riderCrashSpinX, y: bike.riderCrashSpinY, z: bike.riderCrashSpinZ },
       preRaceIdle,
       timeSec: this.crowdTimeSec + this.titlePanTime,
       riderSeed,
@@ -804,14 +856,26 @@ export class MotoGPScene {
     const sway = Math.sin(this.titlePanTime * 0.45);
     if (localBike) {
       // Hero rear-quarter orbit framing the selected rider bike cleanly on the right of the menu
-      const camX = localBike.x - 3.1 + sway * 1.1;
-      const camZ = localBike.z - 4.4 + Math.cos(this.titlePanTime * 0.32) * 0.7;
+      const fwdX = Math.sin(localBike.heading);
+      const fwdZ = Math.cos(localBike.heading);
+      const rightX = -fwdZ;
+      const rightZ = fwdX;
+      const sideOffset = 3.1 - sway * 1.1;
+      const backOffset = 4.4 - Math.cos(this.titlePanTime * 0.32) * 0.7;
+      const camX = localBike.x + rightX * sideOffset - fwdX * backOffset;
+      const camZ = localBike.z + rightZ * sideOffset - fwdZ * backOffset;
       this.camera.up.set(0, 1, 0);
       this.camera.position.set(camX, 1.72 + Math.sin(this.titlePanTime * 0.35) * 0.22, camZ);
-      this.camera.lookAt(localBike.x - 0.85, 0.92, localBike.z + 3.2);
+      this.camera.lookAt(
+        localBike.x + rightX * 0.85 + fwdX * 3.2,
+        0.92,
+        localBike.z + rightZ * 0.85 + fwdZ * 3.2,
+      );
     } else {
-      const camX = gantrySample.x - 3.6 + sway * 1.6;
-      const camZ = gantrySample.z - 14.5;
+      const rightX = gantrySample.nx;
+      const rightZ = gantrySample.nz;
+      const camX = gantrySample.x + rightX * (3.6 - sway * 1.6) - gantrySample.tx * 14.5;
+      const camZ = gantrySample.z + rightZ * (3.6 - sway * 1.6) - gantrySample.tz * 14.5;
       this.camera.up.set(0, 1, 0);
       this.camera.position.set(camX, 2.1, camZ);
       this.camera.lookAt(gantrySample.x, 1.0, gantrySample.z);
@@ -822,73 +886,114 @@ export class MotoGPScene {
     }
     this.trackWorld.updateCrowd(this.titlePanTime, gantrySample.x, gantrySample.z);
     this.trackWorld.updateMarshals(this.titlePanTime, false);
+    this.trackWorld.updateAdboards(this.titlePanTime);
   }
 
   private updatePreRaceCamera(progress: number): void {
-    // 2-Phase Cinematic Pre-Race Sequence:
-    // Phase 1 (0..0.46): Trackside Turn 1 & Pit Wall glide past animated flag-waving Marshals + Grandstands
-    // Phase 2 (0.46..1.0): Sweeping front-grid flyover down past P1-P3 settling behind player's bike
+    // 3-Phase Cinematic Broadcast Tour while Pre-Race Commentary Speaks:
+    // Phase 1 (0.00..0.36): Low trackside starting grid sweep along all 22 bikes & marshals, rising past gantry
+    // Phase 2 (0.36..0.86): Full panoramic helicopter tour flying around the ENTIRE circuit layout, bends & scenery
+    // Phase 3 (0.86..1.00): Swoop back down the main straight behind the player's bike ready for 3..2..1..GO!
     const t = Math.max(0, Math.min(1, progress));
     const localBike = this.bikes.find((b) => b.id === this.localBikeId) ?? this.bikes[0];
     const poleBike = this.bikes[0] ?? localBike;
     const gantrySample = sampleTrackAtS(this.circuit, START_LINE_S);
-    const t1Sample = sampleTrackAtS(this.circuit, START_LINE_S + 20);
 
     if (!localBike) return;
 
     const fwdX = Math.sin(localBike.heading);
     const fwdZ = Math.cos(localBike.heading);
 
-    // Anchor trackside camera beside the waving pit-wall marshal overlooking the 22-bike grid
-    const phase1StartX = t1Sample.x - t1Sample.nx * 9.8;
-    const phase1StartY = 3.6;
-    const phase1StartZ = t1Sample.z - t1Sample.nz * 9.8;
+    // Starting Grid sweep path from back rows past player toward pole position & start gantry
+    const gridTail = sampleTrackAtS(this.circuit, START_LINE_S - 62);
+    const gridFront = sampleTrackAtS(this.circuit, START_LINE_S + 26);
 
-    // Anchor front-row grid & green-flag marshal vista
-    const midX = gantrySample.x - gantrySample.nx * 7.8 - gantrySample.tx * 8.5;
-    const midY = 2.45;
-    const midZ = gantrySample.z - gantrySample.nz * 7.8 - gantrySample.tz * 8.5;
+    const tourStart = sampleTrackAtS(this.circuit, START_LINE_S + 140);
+    const tourStartPosX = tourStart.x - tourStart.tx * 28 + tourStart.nx * 18;
+    const tourStartPosY = 22.0;
+    const tourStartPosZ = tourStart.z - tourStart.tz * 28 + tourStart.nz * 18;
 
-    // Anchor player chase start
-    const endX = localBike.x - fwdX * 4.2;
-    const endY = 1.82;
-    const endZ = localBike.z - fwdZ * 4.2;
+    const endX = localBike.x - fwdX * this.chaseCamZoom;
+    const endY = this.chaseCamHeight;
+    const endZ = localBike.z - fwdZ * this.chaseCamZoom;
 
     this.camera.up.set(0, 1, 0);
 
-    if (t < 0.46) {
-      const u = t / 0.46;
+    if (t < 0.18) {
+      // Phase 1a: Low broadcast dolly sliding along the 3-wide starting grid pack
+      const u = t / 0.18;
       const su = u * u * (3 - 2 * u);
+      const startCamX = gridTail.x + gridTail.nx * 7.8;
+      const startCamZ = gridTail.z + gridTail.nz * 7.8;
+      const midCamX = gridFront.x - gridFront.nx * 8.5;
+      const midCamZ = gridFront.z - gridFront.nz * 8.5;
+
       this.camera.position.set(
-        phase1StartX + (midX - phase1StartX) * su,
-        phase1StartY + (midY - phase1StartY) * su,
-        phase1StartZ + (midZ - phase1StartZ) * su,
+        startCamX + (midCamX - startCamX) * su,
+        2.15 + su * 1.45,
+        startCamZ + (midCamZ - startCamZ) * su,
       );
-      const lookAx = gantrySample.x - gantrySample.tx * 9;
-      const lookAz = gantrySample.z - gantrySample.tz * 9;
-      const lookBx = (poleBike ? poleBike.x : gantrySample.x) - gantrySample.tx * 5;
-      const lookBz = (poleBike ? poleBike.z : gantrySample.z) - gantrySample.tz * 5;
+      const lookStartX = localBike.x * 0.4 + gantrySample.x * 0.6;
+      const lookStartZ = localBike.z * 0.4 + gantrySample.z * 0.6;
+      const lookPoleX = poleBike ? poleBike.x : gantrySample.x;
+      const lookPoleZ = poleBike ? poleBike.z : gantrySample.z;
       this.camera.lookAt(
-        lookAx + (lookBx - lookAx) * su,
-        1.45 - su * 0.25,
-        lookAz + (lookBz - lookAz) * su,
+        lookStartX + (lookPoleX - lookStartX) * su,
+        1.05 + su * 0.45,
+        lookStartZ + (lookPoleZ - lookStartZ) * su,
       );
+    } else if (t < 0.36) {
+      // Phase 1b: Rising crane shot over the front row & STICK GP starting gantry launching into circuit tour
+      const u = (t - 0.18) / 0.18;
+      const su = u * u * (3 - 2 * u);
+      const midCamX = gridFront.x - gridFront.nx * 8.5;
+      const midCamZ = gridFront.z - gridFront.nz * 8.5;
+
+      this.camera.position.set(
+        midCamX + (tourStartPosX - midCamX) * su,
+        3.6 + (tourStartPosY - 3.6) * su,
+        midCamZ + (tourStartPosZ - midCamZ) * su,
+      );
+      const lookPoleX = poleBike ? poleBike.x : gantrySample.x;
+      const lookPoleZ = poleBike ? poleBike.z : gantrySample.z;
+      const ahead = sampleTrackAtS(this.circuit, START_LINE_S + 240);
+      this.camera.lookAt(
+        lookPoleX + (ahead.x - lookPoleX) * su,
+        1.5 + su * 2.8,
+        lookPoleZ + (ahead.z - lookPoleZ) * su,
+      );
+    } else if (t < 0.86) {
+      const u = (t - 0.36) / 0.5;
+      // Fly cleanly all the way around the circuit perimeter
+      const sCam = START_LINE_S + 140 + u * Math.max(1200, this.circuit.totalLength - 220);
+      const camSmp = sampleTrackAtS(this.circuit, sCam);
+      const lookSmp = sampleTrackAtS(this.circuit, sCam + 135);
+      const latSway = Math.sin(u * Math.PI * 3) * 28 + 18;
+      const alt = 22 + Math.sin(u * Math.PI * 2) * 11;
+
+      this.camera.position.set(
+        camSmp.x - camSmp.tx * 28 + camSmp.nx * latSway,
+        alt,
+        camSmp.z - camSmp.tz * 28 + camSmp.nz * latSway,
+      );
+      this.camera.lookAt(lookSmp.x, 3.2, lookSmp.z);
     } else {
-      const u = (t - 0.46) / 0.54;
+      const u = (t - 0.86) / 0.14;
       const su = u * u * (3 - 2 * u);
+      const reentrySmp = sampleTrackAtS(this.circuit, START_LINE_S - 80);
+      const reentryX = reentrySmp.x - reentrySmp.tx * 26 + reentrySmp.nx * 14;
+      const reentryY = 18.0;
+      const reentryZ = reentrySmp.z - reentrySmp.tz * 26 + reentrySmp.nz * 14;
+
       this.camera.position.set(
-        midX + (endX - midX) * su,
-        midY + (endY - midY) * su,
-        midZ + (endZ - midZ) * su,
+        reentryX + (endX - reentryX) * su,
+        reentryY + (endY - reentryY) * su,
+        reentryZ + (endZ - reentryZ) * su,
       );
-      const lookStartX = (poleBike ? poleBike.x : gantrySample.x) - gantrySample.tx * 5;
-      const lookStartZ = (poleBike ? poleBike.z : gantrySample.z) - gantrySample.tz * 5;
-      const lookEndX = localBike.x + fwdX * 14;
-      const lookEndZ = localBike.z + fwdZ * 14;
       this.camera.lookAt(
-        lookStartX + (lookEndX - lookStartX) * su,
-        1.2 + (1.05 - 1.2) * su,
-        lookStartZ + (lookEndZ - lookStartZ) * su,
+        gantrySample.x + (localBike.x + fwdX * 14 - gantrySample.x) * su,
+        2.6 + (1.05 - 2.6) * su,
+        gantrySample.z + (localBike.z + fwdZ * 14 - gantrySample.z) * su,
       );
     }
   }
@@ -902,12 +1007,26 @@ export class MotoGPScene {
       return;
     }
 
-    // Before-Race Trackside & Marshal Flag Scene -> Starting Grid Intro
-    if (this.preRaceTimer > 0) {
+    // Before-Race Starting Grid & Full-Circuit Scenic Scene: DO NOT start race countdown until commentator finishes speaking!
+    if (this.preRaceHolding || this.preRaceTimer > 0) {
       this.preRaceTimer = Math.max(0, this.preRaceTimer - dt);
+      this.preRaceHoldElapsed += dt;
       this.crowdTimeSec += dt;
-      const progress = 1 - this.preRaceTimer / Math.max(0.01, this.preRaceDuration);
-      this.updatePreRaceCamera(progress);
+
+      if (this.preRaceTimer > 0) {
+        const progress = 1 - this.preRaceTimer / Math.max(0.01, this.preRaceDuration);
+        this.updatePreRaceCamera(progress);
+      } else {
+        // If male commentator is still speaking after the initial pass, loop starting grid + circuit tour
+        const extraLoop = ((this.preRaceHoldElapsed - this.preRaceDuration) / 16) % 0.86;
+        this.updatePreRaceCamera(extraLoop);
+      }
+
+      if (this.preRaceHoldElapsed > 90) {
+        this.skipPreRace();
+        return;
+      }
+
       for (const bike of this.bikes) {
         this.syncVisualRig(bike, dt, 0, true);
       }
@@ -918,6 +1037,7 @@ export class MotoGPScene {
         localBike ? localBike.z : 0,
       );
       this.trackWorld.updateMarshals(this.crowdTimeSec, true);
+      this.trackWorld.updateAdboards(this.crowdTimeSec);
       this.emitHudSnapshot(now, -1, false, false);
       return;
     }
@@ -1127,6 +1247,7 @@ export class MotoGPScene {
       localBike ? localBike.z : 0,
     );
     this.trackWorld.updateMarshals(this.crowdTimeSec, !canMove);
+    this.trackWorld.updateAdboards(this.crowdTimeSec);
     this.updateParticles(dt);
     this.updateCamera(dt);
     this.updateWeatherVisuals(dt);
@@ -1219,9 +1340,11 @@ export class MotoGPScene {
     this.lastHudEmit = now;
     const spec = BIKE_CLASSES[localBike.bikeClass];
     const sortedStandings = [...this.bikes].sort((a, b) => a.rank - b.rank);
+    const isPreRace = this.preRaceHolding || this.preRaceTimer > 0;
     this.callbacks.onHudUpdate({
       sessionType: this.sessionType,
-      preRaceActive: this.preRaceTimer > 0,
+      preRaceActive: isPreRace,
+      preRaceElapsedMs: isPreRace ? Math.round(this.preRaceHoldElapsed * 1000) : 0,
       circuitName: this.circuit.name,
       localLiveryId: localBike.livery.id,
       speedKmh: Math.round(localBike.speed * 3.6),
@@ -1236,14 +1359,13 @@ export class MotoGPScene {
       raceTimeMs: Math.round(this.raceElapsedMs),
       currentLapMs: Math.round(Math.max(0, this.raceElapsedMs - localBike.currentLapStartMs)),
       bestLapMs: localBike.bestLapMs ? Math.round(localBike.bestLapMs) : null,
-      countdownStage:
-        this.preRaceTimer > 0
-          ? -1
-          : this.countdownTimer > 0
-          ? countdownStage
-          : this.raceElapsedMs < 1100
-          ? 0
-          : -1,
+      countdownStage: isPreRace
+        ? -1
+        : this.countdownTimer > 0
+        ? countdownStage
+        : this.raceElapsedMs < 1100
+        ? 0
+        : -1,
       surface: localBike.surface,
       wrongWay: localWrongWay,
       crashed: localBike.crashed,
@@ -1268,6 +1390,21 @@ export class MotoGPScene {
         isPlayer: b.isPlayer,
         crashed: b.crashed,
       })),
+      startingGrid: isPreRace
+        ? this.bikes.map((b, idx) => ({
+            id: b.id,
+            gridPos: idx + 1,
+            name: b.name,
+            teamName: b.livery.name,
+            liveryId: b.livery.id,
+            number: b.livery.number,
+            nationality: b.livery.nationality,
+            primaryHex: b.livery.primaryHex,
+            secondaryHex: b.livery.secondaryHex,
+            accentHex: b.livery.accentHex,
+            isPlayer: b.isPlayer,
+          }))
+        : [],
       minimapRiders: this.bikes.map((b) => ({
         id: b.id,
         x: b.x,
@@ -1297,6 +1434,7 @@ export class MotoGPScene {
       this.textures.radialShadowMap,
       this.isSoftwareGl,
       bikeClass,
+      this.circuit.name,
     );
 
     const anchor = sampleTrackAtS(this.circuit, START_LINE_S + 45);
@@ -1332,8 +1470,16 @@ export class MotoGPScene {
   }
 
   private stepPodiumCeremony(dt: number): void {
-    if (!this.podiumStage) return;
     this.podiumTimeSec += dt;
+    if (!this.podiumStage) {
+      // During post-qualifying commentary speaking, glide around the full circuit scene
+      const tourU = (this.podiumTimeSec / 14) % 0.72;
+      this.updatePreRaceCamera(0.14 + tourU);
+      this.trackWorld.updateCrowd(this.podiumTimeSec, this.camera.position.x, this.camera.position.z);
+      this.trackWorld.updateMarshals(this.podiumTimeSec, false);
+      this.trackWorld.updateAdboards(this.podiumTimeSec);
+      return;
+    }
     animatePodiumCeremony(this.podiumStage, this.podiumTimeSec);
 
     // Gentle celebratory confetti stream
@@ -1354,23 +1500,38 @@ export class MotoGPScene {
     this.updateParticles(dt);
     this.trackWorld.updateCrowd(this.podiumTimeSec, this.podiumOrigin.x, this.podiumOrigin.z);
     this.trackWorld.updateMarshals(this.podiumTimeSec, false);
-
-    // Orbital broadcast camera in front of the podium stage (wide enough to clear bottom overlay)
-    const orbit = Math.sin(this.podiumTimeSec * 0.35) * 0.36;
-    const anchor = sampleTrackAtS(this.circuit, START_LINE_S + 45);
-    const frontX = -anchor.tx;
-    const frontZ = -anchor.tz;
-    const rightX = -frontZ;
-    const rightZ = frontX;
-    const dist = 8.4;
+    this.trackWorld.updateAdboards(this.podiumTimeSec);
 
     this.camera.up.set(0, 1, 0);
-    this.camera.position.set(
-      this.podiumOrigin.x + frontX * dist * Math.cos(orbit) + rightX * dist * Math.sin(orbit),
-      2.65 + Math.sin(this.podiumTimeSec * 0.5) * 0.16,
-      this.podiumOrigin.z + frontZ * dist * Math.cos(orbit) + rightZ * dist * Math.sin(orbit),
-    );
-    this.camera.lookAt(this.podiumOrigin.x, 1.05, this.podiumOrigin.z);
+    if (this.postRaceCommentaryActive && this.podiumTimeSec % 10 >= 5.2) {
+      // Wide celebratory panoramic sweep around the circuit & grandstands while post-race commentary plays
+      const sweepU = ((this.podiumTimeSec % 10) - 5.2) / 4.8;
+      const tourS = START_LINE_S + 80 + sweepU * Math.min(1800, this.circuit.totalLength * 0.45);
+      const camSmp = sampleTrackAtS(this.circuit, tourS);
+      const lookSmp = sampleTrackAtS(this.circuit, tourS + 140);
+      this.camera.position.set(
+        camSmp.x + camSmp.nx * 28,
+        24 + Math.sin(sweepU * Math.PI) * 8,
+        camSmp.z + camSmp.nz * 28,
+      );
+      this.camera.lookAt(lookSmp.x, 3.0, lookSmp.z);
+    } else {
+      // Orbital broadcast camera in front of the podium stage (wide enough to clear bottom overlay)
+      const orbit = Math.sin(this.podiumTimeSec * 0.35) * 0.36;
+      const anchor = sampleTrackAtS(this.circuit, START_LINE_S + 45);
+      const frontX = -anchor.tx;
+      const frontZ = -anchor.tz;
+      const rightX = -frontZ;
+      const rightZ = frontX;
+      const dist = 8.4;
+
+      this.camera.position.set(
+        this.podiumOrigin.x + frontX * dist * Math.cos(orbit) + rightX * dist * Math.sin(orbit),
+        2.65 + Math.sin(this.podiumTimeSec * 0.5) * 0.16,
+        this.podiumOrigin.z + frontZ * dist * Math.cos(orbit) + rightZ * dist * Math.sin(orbit),
+      );
+      this.camera.lookAt(this.podiumOrigin.x, 1.05, this.podiumOrigin.z);
+    }
   }
 
   private triggerRaceFinish(): void {
@@ -1425,9 +1586,9 @@ export class MotoGPScene {
     this.camera.up.set(0, 1, 0);
 
     if (this.cameraMode === 'chase') {
-      // Fixed chase distance so high speed keeps the bike consistent without zooming out
-      const dist = 4.2;
-      _camTargetPos.set(localBike.x - fwdX * dist, 1.82, localBike.z - fwdZ * dist);
+      // Fixed chase height & zoom from user Settings (keeps high speed locked without auto zoom-out)
+      const dist = this.chaseCamZoom;
+      _camTargetPos.set(localBike.x - fwdX * dist, this.chaseCamHeight, localBike.z - fwdZ * dist);
       _camLookAt.set(localBike.x + fwdX * 14, 1.05, localBike.z + fwdZ * 14);
       const damp = 1 - Math.exp(-12 * dt);
       this.camera.position.lerp(_camTargetPos, damp);
@@ -1509,7 +1670,7 @@ export class MotoGPScene {
           this.stepPlaying(subDt, now);
           remaining -= subDt;
         }
-      } else if (this.gameState === 'gameover' && this.podiumStage) {
+      } else if (this.gameState === 'gameover') {
         this.stepPodiumCeremony(Math.min(frameBudget, 0.05));
       }
 
@@ -1550,7 +1711,7 @@ export class MotoGPScene {
     this.audio.unlock();
     this.keys.add(e.code);
     if (this.gameState === 'playing') {
-      if (this.preRaceTimer > 0 && (e.code === 'Space' || e.code === 'Enter')) {
+      if ((this.preRaceHolding || this.preRaceTimer > 0) && (e.code === 'Space' || e.code === 'Enter')) {
         this.skipPreRace();
         return;
       }

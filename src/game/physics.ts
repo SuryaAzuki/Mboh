@@ -139,7 +139,7 @@ export function triggerBikeCrash(
   bike.crashed = true;
   bike.crashType = resolvedType;
   bike.crashAge = 0;
-  bike.crashTimer = resolvedType === 'highside' ? 2.45 : 2.05;
+  bike.crashTimer = resolvedType === 'highside' ? 2.32 : 2.05;
   bike.crashDirSign = resolvedDir;
   bike.crashSlideYaw = 0;
   bike.bikeBounceY = resolvedType === 'highside' ? 0.35 : 0;
@@ -925,6 +925,18 @@ export function updateRaceRankings(bikes: BikeState[]): void {
 }
 
 export const DEFAULT_STEERING_SENSITIVITY = 0.6;
+export const DEFAULT_CHASE_CAM_HEIGHT = 1.82;
+export const DEFAULT_CHASE_CAM_ZOOM = 4.2;
+
+export function clampChaseCamHeight(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CHASE_CAM_HEIGHT;
+  return Math.max(1.1, Math.min(3.4, Math.round(value * 100) / 100));
+}
+
+export function clampChaseCamZoom(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CHASE_CAM_ZOOM;
+  return Math.max(2.6, Math.min(7.5, Math.round(value * 100) / 100));
+}
 
 export function clampSteeringSensitivity(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_STEERING_SENSITIVITY;

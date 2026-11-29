@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { getLeaderboardPageSlice, LEADERBOARD_CYCLE_MS } from '../game/leaderboard';
+import {
+  formatLeaderboardRiderCode,
+  getLeaderboardPageSlice,
+  LEADERBOARD_CYCLE_MS,
+  shouldShowFullLeaderboardNames,
+} from '../game/leaderboard';
 import { buildMinimapGeometry, projectPointToMinimap } from '../game/trackMath';
 import {
   getLiveryById,
@@ -47,15 +52,25 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   onPause,
 }) => {
   const [leaderboardPage, setLeaderboardPage] = useState(0);
+  const [leaderboardClockMs, setLeaderboardClockMs] = useState(0);
 
   useEffect(() => {
     setLeaderboardPage(0);
-    if (hud.sessionType !== 'race') return;
-    const timer = window.setInterval(() => {
+    setLeaderboardClockMs(0);
+    if (hud.sessionType !== 'race' || hud.preRaceActive) return;
+
+    const pageTimer = window.setInterval(() => {
       setLeaderboardPage((prev) => prev + 1);
     }, LEADERBOARD_CYCLE_MS);
-    return () => window.clearInterval(timer);
-  }, [hud.sessionType, circuitId]);
+    const nameClockTimer = window.setInterval(() => {
+      setLeaderboardClockMs((prev) => prev + 1000);
+    }, 1000);
+
+    return () => {
+      window.clearInterval(pageTimer);
+      window.clearInterval(nameClockTimer);
+    };
+  }, [hud.sessionType, hud.preRaceActive, circuitId]);
 
   const minimapData = useMemo(() => buildMinimapGeometry(circuitId, 100, 12), [circuitId]);
 
@@ -77,6 +92,11 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   const leaderboardSlice = useMemo(
     () => getLeaderboardPageSlice(hud.leaderboard, leaderboardPage),
     [hud.leaderboard, leaderboardPage],
+  );
+
+  const showFullNames = useMemo(
+    () => shouldShowFullLeaderboardNames(leaderboardClockMs),
+    [leaderboardClockMs],
   );
 
   // During pre-race commentary speaking: render pure 3D scene with zero text in layer
@@ -107,7 +127,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-2.5 sm:p-5">
       {/* Top Row: Colorful Telemetry Strip + Rotating Leaderboard + Minimap & Weather */}
       <div className="flex items-start justify-between gap-2 sm:gap-3">
-        {/* Left Column: Position/Lap/Time + Weather Badge + Rotating 1-5 / 6-10 / 11-15 Leaderboard */}
+        {/* Left Column: Position/Lap/Time + Weather Badge + Rotating 1-4 / 5-9 Leaderboard */}
         <div className="flex flex-col items-start gap-1.5 sm:gap-2 min-w-0">
           <div className="bg-[rgba(9,13,20,0.82)] border border-white/15 rounded-xl overflow-hidden shadow-lg">
             <div className="moto-stripe-bar" />
@@ -159,7 +179,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
           {hud.sessionType === 'race' && leaderboardSlice.rows.length > 0 && (
             <div
               data-testid="live-leaderboard"
-              className="bg-[rgba(9,13,20,0.8)] border border-white/15 rounded-xl overflow-hidden shadow-lg w-[186px] sm:w-[222px]"
+              className="bg-[rgba(9,13,20,0.8)] border border-white/15 rounded-xl overflow-hidden shadow-lg w-[184px] sm:w-[214px]"
             >
               <div className="flex items-center justify-between px-2.5 py-1 bg-gradient-to-r from-red-600/35 via-amber-500/20 to-sky-500/25 border-b border-white/10">
                 <span
@@ -181,33 +201,48 @@ export const RaceHud: React.FC<RaceHudProps> = ({
               </div>
 
               <div className="flex flex-col gap-0.5 p-1.5">
-                {leaderboardSlice.rows.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] leading-tight ${
-                      entry.isPlayer
-                        ? 'bg-gradient-to-r from-red-600/65 to-amber-500/30 text-white font-black border border-red-400/50'
-                        : 'text-slate-100 font-semibold'
-                    }`}
-                  >
-                    <span className="w-4 text-right tabular-nums text-amber-300 font-bold">{entry.rank}</span>
-                    <span
-                      className="w-1 h-3 rounded-xs shrink-0"
-                      style={{ backgroundColor: entry.color }}
-                    />
-                    <NationalFlag code={entry.nationality} size="xs" />
-                    <span className="truncate flex-1">{entry.name}</span>
-                    {entry.crashed && (
-                      <span className="text-[8px] sm:text-[9px] font-black text-orange-400 uppercase">OUT</span>
-                    )}
-                  </div>
-                ))}
+                {leaderboardSlice.rows.map((entry) => {
+                  const displayName = showFullNames
+                    ? entry.name
+                    : formatLeaderboardRiderCode(entry.name);
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] leading-tight ${
+                        entry.isPlayer
+                          ? 'bg-gradient-to-r from-red-600/65 to-amber-500/30 text-white font-black border border-red-400/50'
+                          : 'text-slate-100 font-semibold'
+                      }`}
+                    >
+                      <span className="w-4 text-right tabular-nums text-amber-300 font-bold shrink-0">
+                        {entry.rank}
+                      </span>
+                      <span
+                        className="w-1 h-3 rounded-xs shrink-0"
+                        style={{ backgroundColor: entry.color }}
+                      />
+                      <NationalFlag code={entry.nationality} size="xs" />
+                      <span
+                        data-testid="leaderboard-row-name"
+                        title={entry.name}
+                        className={`truncate flex-1 ${showFullNames ? 'tracking-normal' : 'uppercase tracking-wider font-mono'}`}
+                      >
+                        {displayName}
+                      </span>
+                      {entry.crashed && (
+                        <span className="text-[8px] sm:text-[9px] font-black text-orange-400 uppercase shrink-0">
+                          OUT
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {leaderboardSlice.pinnedPlayer && (
                   <>
                     <div className="my-0.5 border-t border-white/10" />
                     <div className="flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[10px] sm:text-[11px] leading-tight bg-gradient-to-r from-red-600/65 to-amber-500/30 text-white font-black border border-red-400/50">
-                      <span className="w-4 text-right tabular-nums text-amber-300 font-bold">
+                      <span className="w-4 text-right tabular-nums text-amber-300 font-bold shrink-0">
                         {leaderboardSlice.pinnedPlayer.rank}
                       </span>
                       <span
@@ -215,7 +250,15 @@ export const RaceHud: React.FC<RaceHudProps> = ({
                         style={{ backgroundColor: leaderboardSlice.pinnedPlayer.color }}
                       />
                       <NationalFlag code={leaderboardSlice.pinnedPlayer.nationality} size="xs" />
-                      <span className="truncate flex-1">{leaderboardSlice.pinnedPlayer.name}</span>
+                      <span
+                        data-testid="leaderboard-row-name"
+                        title={leaderboardSlice.pinnedPlayer.name}
+                        className={`truncate flex-1 ${showFullNames ? 'tracking-normal' : 'uppercase tracking-wider font-mono'}`}
+                      >
+                        {showFullNames
+                          ? leaderboardSlice.pinnedPlayer.name
+                          : formatLeaderboardRiderCode(leaderboardSlice.pinnedPlayer.name)}
+                      </span>
                     </div>
                   </>
                 )}

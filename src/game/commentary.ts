@@ -23,15 +23,37 @@ export interface MinimalVoiceInfo {
 }
 
 const MALE_VOICE_HINTS =
-  /\b(male|daniel|david|mark|alex|arthur|george|guy|ryan|andrew|brian|fred|aaron|thomas|oliver|james|liam|christopher|eric|roger|steffan|oliver|en-gb.*male|en-us.*male)\b/i;
+  /\b(male|daniel|david|mark|alex|arthur|george|guy|ryan|andrew|brian|fred|aaron|thomas|oliver|james|liam|christopher|eric|roger|steffan|rishi|sean|gordon|lee|malcolm|reed|ralph|albert|bruce|junior|eddy|rocko|grandpa|william|connor|mitchell|wayne|sam|richard|ravi|prabhat|abeo|en-gb.*male|en-us.*male|en-us-x-tpd|en-us-x-iom|en-us-x-iol|en-gb-x-gbb|en-gb-x-gbd|en-gb-x-rjs|en-au-x-aub|en-au-x-aud)\b/i;
 
 const FEMALE_VOICE_HINTS =
-  /\b(female|samantha|victoria|karen|moira|tessa|kate|serena|susan|zira|hazel|aria|jenny|libby|sonia|natasha|fiona|allison|ava|nicky|emily|claire|veena|rishi.*female|google us english$)\b/i;
+  /\b(female|woman|lady|girl|samantha|victoria|karen|moira|tessa|kate|serena|susan|zira|hazel|aria|jenny|libby|sonia|natasha|fiona|allison|ava|nicky|emily|claire|veena|helena|sabina|hedda|hortense|julie|pauline|catherine|laura|monica|lucia|amara|neerja|eva|elsa|kathy|princess|vicki|ana|emma|michelle|clara|molly|maisie|heera|linda|sara|sarah|rachel|nicole|joanna|salli|ivy|kendra|kimberly|amy|shelley|sandy|flo|ellen|nora|melanie|grandma|siri|google us english|google uk english female|chrome os us english|en-us-x-sfg|en-us-x-tpf|en-us-x-iob|en-gb-x-gba|en-gb-x-gbc|en-au-x-aua|en-au-x-auc)\b/i;
+
+export function isProbablyFemaleVoice(voice: MinimalVoiceInfo | null | undefined): boolean {
+  if (!voice) return false;
+  const name = voice.name.toLowerCase();
+  if (/\bmale\b/.test(name) && !/\bfemale\b/.test(name)) return false;
+  return FEMALE_VOICE_HINTS.test(name);
+}
+
+export function isConfirmedMaleVoice(voice: MinimalVoiceInfo | null | undefined): boolean {
+  if (!voice) return false;
+  if (isProbablyFemaleVoice(voice)) return false;
+  return MALE_VOICE_HINTS.test(voice.name);
+}
 
 export function pickMaleEnglishVoice<T extends MinimalVoiceInfo>(voices: T[]): T | null {
   if (!voices || voices.length === 0) return null;
-  const englishVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
-  const pool = englishVoices.length > 0 ? englishVoices : voices;
+
+  // NEVER allow female or unconfirmed generic OS voices (which default to female in Chrome/Windows)
+  const confirmedMaleEnglish = voices.filter(
+    (v) => v.lang.toLowerCase().startsWith('en') && isConfirmedMaleVoice(v),
+  );
+  const pool =
+    confirmedMaleEnglish.length > 0
+      ? confirmedMaleEnglish
+      : voices.filter((v) => !v.lang && isConfirmedMaleVoice(v));
+
+  if (pool.length === 0) return null;
 
   let bestVoice: T | null = null;
   let bestScore = -Infinity;
@@ -39,12 +61,14 @@ export function pickMaleEnglishVoice<T extends MinimalVoiceInfo>(voices: T[]): T
   for (const voice of pool) {
     let score = 0;
     const name = voice.name.toLowerCase();
-    if (voice.lang.toLowerCase().startsWith('en-gb')) score += 15;
-    else if (voice.lang.toLowerCase().startsWith('en-us')) score += 12;
-    else if (voice.lang.toLowerCase().startsWith('en')) score += 8;
+    const lang = voice.lang.toLowerCase();
+    if (lang.startsWith('en-gb')) score += 18;
+    else if (lang.startsWith('en-us')) score += 14;
+    else if (lang.startsWith('en-au') || lang.startsWith('en-ie') || lang.startsWith('en')) score += 10;
 
-    if (MALE_VOICE_HINTS.test(name)) score += 60;
-    if (FEMALE_VOICE_HINTS.test(name)) score -= 80;
+    if (MALE_VOICE_HINTS.test(name)) score += 90;
+    if (name.includes('google uk english male')) score += 45;
+    if (name.includes('microsoft') && MALE_VOICE_HINTS.test(name)) score += 30;
     if (name.includes('natural') || name.includes('online')) score += 6;
     if (voice.default) score += 2;
 
@@ -177,12 +201,19 @@ export function buildPostRaceCommentary(params: {
 
 let activeSpeechId = 0;
 let activeTimerId: number | null = null;
+let activePollId: number | null = null;
 let activeVoiceChangeCleanup: (() => void) | null = null;
 
 function clearActiveCommentaryTimers(): void {
-  if (activeTimerId !== null && typeof window !== 'undefined') {
-    window.clearTimeout(activeTimerId);
-    activeTimerId = null;
+  if (typeof window !== 'undefined') {
+    if (activeTimerId !== null) {
+      window.clearTimeout(activeTimerId);
+      activeTimerId = null;
+    }
+    if (activePollId !== null) {
+      window.clearInterval(activePollId);
+      activePollId = null;
+    }
   }
   if (activeVoiceChangeCleanup) {
     activeVoiceChangeCleanup();
@@ -192,8 +223,8 @@ function clearActiveCommentaryTimers(): void {
 
 export function estimateCommentaryDurationMs(text: string): number {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
-  // Natural male broadcaster cadence (~145 wpm => ~415ms per word)
-  return Math.max(3600, Math.min(10500, Math.round(words * 400 + 600)));
+  // Natural male broadcaster cadence (~140 wpm => ~430ms per word)
+  return Math.max(3600, Math.min(18000, Math.round(words * 430 + 900)));
 }
 
 export function speakCommentaryText(
@@ -219,9 +250,12 @@ export function speakCommentaryText(
     return;
   }
 
-  // When muted or without SpeechSynthesis support, hold pure scene briefly then continue
+  // When muted or without SpeechSynthesis support, hold scenic broadcast timing cleanly
   if (muted || !('speechSynthesis' in window)) {
-    activeTimerId = window.setTimeout(finish, Math.min(3400, estMs));
+    activeTimerId = window.setTimeout(
+      finish,
+      options?.fallbackMs ?? Math.min(4800, Math.max(3000, estMs * 0.45)),
+    );
     return;
   }
 
@@ -230,75 +264,115 @@ export function speakCommentaryText(
     synth.cancel();
 
     const startTime = performance.now();
-    // Safety timeout guarantees scene never freezes if headless/OS TTS stalls
-    activeTimerId = window.setTimeout(finish, estMs + 1800);
+    let speechStarted = false;
+    let utterCompleted = false;
+    const hardCapMs = Math.max(40000, estMs * 2.5);
+    const silentHoldMs = options?.fallbackMs ?? Math.min(4800, Math.max(3000, estMs * 0.45));
+
+    // Watchdog extends as long as synth.speaking/pending is active so long male speech NEVER cuts off mid-sentence
+    activePollId = window.setInterval(() => {
+      if (sessionId !== activeSpeechId) return;
+      const elapsed = performance.now() - startTime;
+      if (elapsed >= hardCapMs) {
+        finish();
+        return;
+      }
+      if (synth.speaking || synth.pending) {
+        speechStarted = true;
+        if (activeTimerId !== null) {
+          window.clearTimeout(activeTimerId);
+          activeTimerId = window.setTimeout(finish, Math.max(6000, estMs));
+        }
+      } else if (speechStarted && utterCompleted) {
+        finish();
+      }
+    }, 200);
+
+    // Fallback fuse in case browser blocks speechSynthesis silently
+    activeTimerId = window.setTimeout(finish, Math.max(silentHoldMs, estMs + 2400));
 
     const launchUtterance = () => {
       if (sessionId !== activeSpeechId) return;
-      const utter = new SpeechSynthesisUtterance(text);
       const maleVoice = pickMaleEnglishVoice(synth.getVoices());
-      if (maleVoice) {
-        utter.voice = maleVoice;
-        utter.lang = maleVoice.lang;
-      } else {
-        utter.lang = 'en-GB';
+      // Strictly refuse to speak if only a female or unconfirmed default voice is installed
+      if (!maleVoice) {
+        clearActiveCommentaryTimers();
+        const elapsed = performance.now() - startTime;
+        activeTimerId = window.setTimeout(finish, Math.max(0, silentHoldMs - elapsed));
+        return;
       }
-      utter.pitch = 0.84; // Rich, humanized male baritone
-      utter.rate = 0.96; // Conversational natural broadcast pacing
-      utter.volume = 0.92;
+
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.voice = maleVoice;
+      utter.lang = maleVoice.lang;
+      utter.pitch = 0.84;
+      utter.rate = 0.96;
+      utter.volume = 0.94;
+
+      utter.onstart = () => {
+        speechStarted = true;
+      };
 
       utter.onend = () => {
         if (sessionId !== activeSpeechId) return;
+        utterCompleted = true;
         const elapsed = performance.now() - startTime;
-        // If TTS actually played out, finish right as the male voice ends;
-        // if an empty software synth snapped closed in <600ms, hold scenic preview briefly.
+        // Finish immediately once male speech ends (or hold full broadcast duration if empty synth closed immediately)
         if (elapsed >= 600) {
           finish();
         } else {
           clearActiveCommentaryTimers();
-          activeTimerId = window.setTimeout(finish, Math.max(1200, Math.min(3400, estMs) - elapsed));
+          const targetWait = options?.fallbackMs ?? Math.max(3200, Math.min(6200, estMs * 0.6));
+          activeTimerId = window.setTimeout(finish, Math.max(0, targetWait - elapsed));
         }
       };
 
       utter.onerror = () => {
         if (sessionId !== activeSpeechId) return;
+        utterCompleted = true;
         clearActiveCommentaryTimers();
         const elapsed = performance.now() - startTime;
-        activeTimerId = window.setTimeout(finish, Math.max(800, Math.min(3400, estMs) - elapsed));
+        activeTimerId = window.setTimeout(finish, Math.max(0, silentHoldMs - elapsed));
       };
 
       synth.speak(utter);
     };
 
-    const currentVoices = synth.getVoices();
-    if (currentVoices.length > 0) {
+    const immediateMale = pickMaleEnglishVoice(synth.getVoices());
+    if (immediateMale) {
       launchUtterance();
     } else if (typeof synth.addEventListener === 'function') {
       let launched = false;
-      const onVoices = () => {
+      const triggerLaunch = () => {
         if (launched || sessionId !== activeSpeechId) return;
         launched = true;
         cleanup();
         launchUtterance();
       };
-      const voiceTimeout = window.setTimeout(() => {
-        if (launched || sessionId !== activeSpeechId) return;
-        launched = true;
-        cleanup();
-        launchUtterance();
-      }, 90);
+      // Wait up to 900ms for Chrome async male voice catalog (e.g. Google UK English Male) even if local female voices loaded first
+      const onVoicesChanged = () => {
+        if (pickMaleEnglishVoice(synth.getVoices())) {
+          triggerLaunch();
+        }
+      };
+      const voicePoll = window.setInterval(onVoicesChanged, 50);
+      const voiceTimeout = window.setTimeout(triggerLaunch, 900);
       const cleanup = () => {
+        window.clearInterval(voicePoll);
         window.clearTimeout(voiceTimeout);
-        synth.removeEventListener('voiceschanged', onVoices);
+        synth.removeEventListener('voiceschanged', onVoicesChanged);
       };
       activeVoiceChangeCleanup = cleanup;
-      synth.addEventListener('voiceschanged', onVoices);
+      synth.addEventListener('voiceschanged', onVoicesChanged);
     } else {
       launchUtterance();
     }
   } catch {
     clearActiveCommentaryTimers();
-    activeTimerId = window.setTimeout(finish, Math.min(3400, estMs));
+    activeTimerId = window.setTimeout(
+      finish,
+      options?.fallbackMs ?? Math.min(4800, Math.max(3000, estMs * 0.45)),
+    );
   }
 }
 

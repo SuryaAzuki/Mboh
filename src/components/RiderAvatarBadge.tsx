@@ -171,6 +171,30 @@ export const NationalFlag: React.FC<NationalFlagProps> = ({
             <circle cx="5.5" cy="12" r="1.5" fill="#f8fafc" />
           </>
         );
+      case 'QA':
+        return (
+          <>
+            <rect width="24" height="16" fill="#8a1538" />
+            <polygon
+              points="0,0 7.2,0 9.6,1.33 7.2,2.67 9.6,4 7.2,5.33 9.6,6.67 7.2,8 9.6,9.33 7.2,10.67 9.6,12 7.2,13.33 9.6,14.67 7.2,16 0,16"
+              fill="#f8fafc"
+            />
+          </>
+        );
+      case 'MY':
+        return (
+          <>
+            <rect width="24" height="16" fill="#f8fafc" />
+            <rect y="0" width="24" height="2.2" fill="#dc2626" />
+            <rect y="4.5" width="24" height="2.2" fill="#dc2626" />
+            <rect y="9" width="24" height="2.2" fill="#dc2626" />
+            <rect y="13.5" width="24" height="2.5" fill="#dc2626" />
+            <rect width="12.5" height="9.2" fill="#1e3a8a" />
+            <circle cx="5.2" cy="4.6" r="2.7" fill="#facc15" />
+            <circle cx="6.2" cy="4.6" r="2.1" fill="#1e3a8a" />
+            <circle cx="8.6" cy="4.6" r="1.4" fill="#facc15" />
+          </>
+        );
       case 'GB':
       default:
         return (

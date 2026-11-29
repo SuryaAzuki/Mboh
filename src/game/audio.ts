@@ -3,6 +3,14 @@ import type { BikeClassId, SurfaceType } from './types';
 
 export type BgmMode = 'off' | 'title' | 'race';
 
+export const DEFAULT_SFX_VOLUME = 0.85;
+export const DEFAULT_BGM_VOLUME = 0.75;
+
+export function clampAudioVolume(value: number): number {
+  if (!Number.isFinite(value)) return 0.75;
+  return Math.max(0, Math.min(1, Math.round(value * 100) / 100));
+}
+
 export interface EngineAudioParams {
   fundamentalHz: number;
   subHarmonicHz: number;
@@ -156,6 +164,11 @@ export class MotoAudioEngine {
   private surfaceSource: AudioBufferSourceNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
+  // Dedicated SFX bus
+  private sfxGain: GainNode | null = null;
+  private sfxVolume = DEFAULT_SFX_VOLUME;
+  private bgmVolume = DEFAULT_BGM_VOLUME;
+
   // Procedural BGM sequencer
   private bgmGain: GainNode | null = null;
   private bgmMode: BgmMode = 'title';
@@ -183,6 +196,34 @@ export class MotoAudioEngine {
     return this.muted;
   }
 
+  public getSfxVolume(): number {
+    return this.sfxVolume;
+  }
+
+  public setSfxVolume(vol: number): void {
+    this.sfxVolume = clampAudioVolume(vol);
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  public getBgmVolume(): number {
+    return this.bgmVolume;
+  }
+
+  private getBgmTargetGain(): number {
+    if (!this.bgmEnabled || this.bgmMode === 'off') return 0;
+    const base = this.bgmMode === 'race' ? 0.28 : 0.32;
+    return base * this.bgmVolume;
+  }
+
+  public setBgmVolume(vol: number): void {
+    this.bgmVolume = clampAudioVolume(vol);
+    if (this.bgmGain && this.ctx) {
+      this.bgmGain.gain.setTargetAtTime(this.getBgmTargetGain(), this.ctx.currentTime, 0.06);
+    }
+  }
+
   public isBgmEnabled(): boolean {
     return this.bgmEnabled;
   }
@@ -190,8 +231,7 @@ export class MotoAudioEngine {
   public setBgmEnabled(enabled: boolean): void {
     this.bgmEnabled = enabled;
     if (this.bgmGain && this.ctx) {
-      const target = enabled && this.bgmMode !== 'off' ? (this.bgmMode === 'race' ? 0.24 : 0.26) : 0;
-      this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
+      this.bgmGain.gain.setTargetAtTime(this.getBgmTargetGain(), this.ctx.currentTime, 0.08);
     }
   }
 
@@ -205,8 +245,7 @@ export class MotoAudioEngine {
     this.bgmMode = mode;
     this.bgmStep = 0;
     if (this.bgmGain && this.ctx) {
-      const target = this.bgmEnabled && mode !== 'off' ? (mode === 'race' ? 0.24 : 0.26) : 0;
-      this.bgmGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
+      this.bgmGain.gain.setTargetAtTime(this.getBgmTargetGain(), this.ctx.currentTime, 0.12);
     }
     if (this.ctx) {
       this.nextStepTime = this.ctx.currentTime + 0.05;
@@ -232,6 +271,11 @@ export class MotoAudioEngine {
       master.gain.value = this.muted ? 0 : 0.34;
       master.connect(ctx.destination);
       this.masterGain = master;
+
+      const sfxGain = ctx.createGain();
+      sfxGain.gain.value = this.sfxVolume;
+      sfxGain.connect(master);
+      this.sfxGain = sfxGain;
 
       // 3-Oscillator Class-Specific Engine Synth Chain
       const filter = ctx.createBiquadFilter();
@@ -266,7 +310,7 @@ export class MotoAudioEngine {
       oscOvertone.connect(overtoneGain);
       overtoneGain.connect(filter);
       filter.connect(engineGain);
-      engineGain.connect(master);
+      engineGain.connect(sfxGain);
 
       osc1.start();
       oscSub.start();
@@ -304,7 +348,7 @@ export class MotoAudioEngine {
 
       surfSrc.connect(surfFilter);
       surfFilter.connect(surfGain);
-      surfGain.connect(master);
+      surfGain.connect(sfxGain);
       surfSrc.start();
 
       this.surfaceSource = surfSrc;
@@ -313,8 +357,7 @@ export class MotoAudioEngine {
 
       // BGM bus
       const bgmGain = ctx.createGain();
-      bgmGain.gain.value =
-        this.bgmEnabled && this.bgmMode !== 'off' ? (this.bgmMode === 'race' ? 0.24 : 0.26) : 0;
+      bgmGain.gain.value = this.getBgmTargetGain();
       bgmGain.connect(master);
       this.bgmGain = bgmGain;
 
@@ -631,7 +674,8 @@ export class MotoAudioEngine {
   }
 
   public playCountdownTone(isGo: boolean): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -640,13 +684,14 @@ export class MotoAudioEngine {
     gain.gain.setValueAtTime(0.22, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + (isGo ? 0.38 : 0.16));
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(bus);
     osc.start(t);
     osc.stop(t + (isGo ? 0.4 : 0.18));
   }
 
   public playGearShift(isUpshift = true, bikeClass: BikeClassId = 'motogp'): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -668,13 +713,14 @@ export class MotoAudioEngine {
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
     }
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(bus);
     osc.start(t);
     osc.stop(t + 0.08);
   }
 
   public playBoostStart(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const t = this.ctx.currentTime;
 
     const osc = this.ctx.createOscillator();
@@ -685,7 +731,7 @@ export class MotoAudioEngine {
     gain.gain.setValueAtTime(0.14, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(bus);
     osc.start(t);
     osc.stop(t + 0.3);
 
@@ -701,17 +747,18 @@ export class MotoAudioEngine {
       ng.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
       n.connect(bp);
       bp.connect(ng);
-      ng.connect(this.masterGain);
+      ng.connect(bus);
       n.start(t);
       n.stop(t + 0.28);
     }
   }
 
   public playOvertakeChime(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const notes = [587.33, 783.99];
     notes.forEach((freq, idx) => {
-      if (!this.ctx || !this.masterGain) return;
+      if (!this.ctx) return;
       const t = this.ctx.currentTime + idx * 0.06;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -720,14 +767,15 @@ export class MotoAudioEngine {
       gain.gain.setValueAtTime(0.11, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       osc.start(t);
       osc.stop(t + 0.18);
     });
   }
 
   public playImpact(intensity: number): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const t = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -737,16 +785,17 @@ export class MotoAudioEngine {
     gain.gain.setValueAtTime(Math.min(0.32, 0.12 + intensity * 0.2), t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    gain.connect(bus);
     osc.start(t);
     osc.stop(t + 0.17);
   }
 
   public playLapComplete(isFinish: boolean): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const notes = isFinish ? [523.25, 659.25, 783.99, 1046.5] : [587.33, 880];
     notes.forEach((freq, idx) => {
-      if (!this.ctx || !this.masterGain) return;
+      if (!this.ctx) return;
       const t = this.ctx.currentTime + idx * 0.085;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -755,17 +804,18 @@ export class MotoAudioEngine {
       gain.gain.setValueAtTime(0.18, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       osc.start(t);
       osc.stop(t + 0.28);
     });
   }
 
   public playWeatherCue(isRain: boolean): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const notes = isRain ? [392.0, 329.63, 293.66] : [440.0, 523.25];
     notes.forEach((freq, idx) => {
-      if (!this.ctx || !this.masterGain) return;
+      if (!this.ctx) return;
       const t = this.ctx.currentTime + idx * 0.09;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -774,17 +824,18 @@ export class MotoAudioEngine {
       gain.gain.setValueAtTime(0.09, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       osc.start(t);
       osc.stop(t + 0.25);
     });
   }
 
   public playBroadcastChime(): void {
-    if (this.muted || !this.ctx || !this.masterGain) return;
+    const bus = this.sfxGain ?? this.masterGain;
+    if (this.muted || !this.ctx || !bus) return;
     const notes = [440.0, 587.33, 880.0];
     notes.forEach((freq, idx) => {
-      if (!this.ctx || !this.masterGain) return;
+      if (!this.ctx) return;
       const t = this.ctx.currentTime + idx * 0.065;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
@@ -793,7 +844,7 @@ export class MotoAudioEngine {
       gain.gain.setValueAtTime(0.12, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
       osc.connect(gain);
-      gain.connect(this.masterGain);
+      gain.connect(bus);
       osc.start(t);
       osc.stop(t + 0.24);
     });

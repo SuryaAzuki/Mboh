@@ -4,7 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { BikeClassId, CircuitId, LanPlayerInfo, LanRoomState, RiderNetState } from '../src/game/types';
 
 const VALID_CLASSES = new Set<BikeClassId>(['moto3', 'moto2', 'motogp']);
-const VALID_CIRCUITS = new Set<CircuitId>(['lusail', 'mugello', 'assen', 'motegi', 'mandalika', 'sepang']);
+const VALID_CIRCUITS = new Set<CircuitId>(['phillips_island', 'lusail', 'mugello', 'assen', 'motegi', 'mandalika', 'sepang']);
 
 function parseBikeClass(val: unknown): BikeClassId {
   if (typeof val === 'string' && VALID_CLASSES.has(val as BikeClassId)) {
